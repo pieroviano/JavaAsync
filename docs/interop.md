@@ -1,0 +1,97 @@
+# Working with Java's asynchronous APIs
+
+JavaAsync adds no types of its own. An async method returns a `CompletableFuture`,
+and `await` accepts any `CompletionStage`. The JDK's combinators therefore work
+unchanged. Each section below has a runnable example in
+[`examples/interop`](../examples/interop); the tests in `ExamplesTest` run them all.
+
+## Composition: `allOf` and `anyOf`
+
+[`Composition.jasync`](../examples/interop/Composition.jasync)
+
+- An operation starts when you call the method that returns its future, not when
+  you await it. To run operations concurrently, start them all first, then await
+  them.
+- `await CompletableFuture.allOf(a, b)` waits for both. After that, `await a`
+  continues immediately because `a` is already complete. There is no need for
+  `join()`.
+- `await CompletableFuture.anyOf(...)` returns the first result as an `Object`.
+  If the first of them to complete fails, it throws that failure.
+
+## Delays and timeouts
+
+[`Timing.jasync`](../examples/interop/Timing.jasync) uses only JDK APIs from Java 9
+or later.
+
+| Need | Code |
+|---|---|
+| Non-blocking sleep | `await CompletableFuture.runAsync(() -> { }, CompletableFuture.delayedExecutor(ms, MILLISECONDS))` |
+| Fail after a time limit | `await op.copy().orTimeout(ms, MILLISECONDS)`, which throws `TimeoutException` |
+| Fall back to a default after a time limit | `await op.copy().completeOnTimeout(value, ms, MILLISECONDS)` |
+
+`orTimeout` and `completeOnTimeout` complete the future they are called on.
+Calling them on `copy()` leaves the caller's future alone. In neither case is the
+timed-out operation stopped: it keeps running, and its result is ignored.
+
+Code after awaiting `delayedExecutor` runs on that executor's base executor. By
+default that is `ForkJoinPool.commonPool()`.
+
+## Threads: where code after `await` runs
+
+[`Threads.jasync`](../examples/interop/Threads.jasync)
+
+JavaAsync never chooses an executor:
+
+1. The method body runs on the caller's thread until the first `await` of a stage
+   that is not yet complete. The method then returns its future.
+2. If the awaited stage is already complete, the method continues at once on the
+   same thread.
+3. Otherwise the method continues on the thread that completes the stage, inside
+   that stage's completion callback.
+4. Completing the method's own future runs that future's dependent actions
+   synchronously, the same as `CompletableFuture.complete`.
+
+**Awaiting a stage that completes on an executor does not move the method to that
+executor.** For example, `await CompletableFuture.runAsync(() -> { }, executor)`
+looks as if it should continue on `executor`. If the task finishes before the
+await registers its callback, the stage is already complete, and rule 2 applies:
+the method continues on the current thread. The outcome depends on timing.
+
+To run code on a particular executor, submit that code to it and await the result:
+
+```java
+String rendered = await CompletableFuture.supplyAsync(() -> render(model), uiExecutor);
+```
+
+Long or blocking work between awaits occupies the thread that is running the
+method, which may belong to someone else's pool. Move such work onto your own
+executor in the same way.
+
+## Cancellation
+
+[`Cancellation.jasync`](../examples/interop/Cancellation.jasync)
+
+Cancelling the future returned by an async method completes that future with a
+`CancellationException`. It does **not** stop the method body (language spec,
+section 7). An awaited stage that is cancelled throws `CancellationException` at
+the `await`. If nothing catches it, the method's future is cancelled too:
+`isCancelled()` returns true.
+
+To stop work, pass a signal that the body checks. The example uses a
+`CompletableFuture<Void>` that the caller completes. Because the signal is itself a
+future, the method can await it: `await CompletableFuture.anyOf(operation, signal)`
+stops waiting as soon as either one completes.
+
+### Investigation: cancellation tokens
+
+This section covers the plan item "investigate cancellation-token
+interoperability without replacing Java's APIs". The options considered:
+
+| Option | Assessment |
+|---|---|
+| A. A signal owned by the caller, such as a `CompletableFuture<Void>` or `AtomicBoolean`, passed as a parameter | Works today with plain JDK types. It can be awaited and combined. Cancellation points are explicit. **Recommended for the first release.** |
+| B. The compiler checks `$result.isCancelled()` each time the method resumes and throws `CancellationException` into the body | Feasible: `catch` and `finally` would run as for any exception. However, it changes the meaning of existing code without saying so. A `catch (RuntimeException e)` would absorb the cancellation. It also cannot interrupt the operation being awaited. Any later version should be opt-in, for example as a modifier or an option. |
+| C. Cancel the awaited stage when the returned future is cancelled | `CompletableFuture.cancel` does not interrupt the task that produces the stage, and other code may share that stage. This gives little benefit and risks cancelling something another caller still needs. Rejected. |
+| D. A JavaAsync token type, like .NET's `CancellationToken` | Requires a runtime library, which contradicts the goal of generated code that depends only on the JDK. Rejected. |
+
+Option B is the candidate for a later version, as an explicit opt-in.

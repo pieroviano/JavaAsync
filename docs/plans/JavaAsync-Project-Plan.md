@@ -333,10 +333,10 @@ flow work correctly.
 
 -   [x] Await methods returning `CompletableFuture<T>`.
 -   [x] Consider support for `CompletionStage<T>`.
--   [ ] Add examples using `CompletableFuture.allOf` and `anyOf`.
--   [ ] Define delay and timeout examples using JDK scheduling APIs.
--   [ ] Document executor selection and continuation execution.
--   [ ] Investigate cancellation-token interoperability without
+-   [x] Add examples using `CompletableFuture.allOf` and `anyOf`.
+-   [x] Define delay and timeout examples using JDK scheduling APIs.
+-   [x] Document executor selection and continuation execution.
+-   [x] Investigate cancellation-token interoperability without
     replacing Java's APIs.
 
 **Deliverable:** JavaAsync works naturally with existing Java

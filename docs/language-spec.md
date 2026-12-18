@@ -81,8 +81,10 @@ normally without returning; violations are reported as JA0002.
   the same thread.
 - Otherwise the rest of the method runs on the thread that completes the stage, as
   a non-`Async` completion callback. JavaAsync never switches executors on its
-  own. To continue on a given executor, await a stage that hops, for example
-  `await stage.thenApplyAsync(x -> x, executor)`.
+  own. Awaiting a stage that completes on an executor does not guarantee that the
+  method continues there: the stage may already be complete when it is awaited.
+  Code that must run on an executor is submitted to it, and its result awaited
+  ([interop guide](interop.md#threads-where-code-after-await-runs)).
 - Loops whose awaits complete immediately must run in constant stack depth: the
   state machine iterates rather than recursing on completed stages.
 - The returned future completes exactly once.
@@ -112,7 +114,9 @@ normally without returning; violations are reported as JA0002.
 Cancelling the returned future (`cancel(true)` or `cancel(false)`) completes it
 with a `CancellationException`, as for any `CompletableFuture`. In this version
 the method body is **not** interrupted or stopped: it runs to completion and its
-result is discarded. Cooperative cancellation is a later design (plan, phase 7).
+result is discarded. To stop work, pass a cancellation signal that the body checks
+or awaits. The [interop guide](interop.md#cancellation) shows the pattern and the
+options that were considered for later versions.
 
 ## 8. Java versions
 

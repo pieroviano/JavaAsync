@@ -13,7 +13,8 @@ public async CompletableFuture<String> loadAsync() {
 
 ## Status
 
-Early development. See the [project plan](docs/plans/JavaAsync-Project-Plan.md) and the
+Early development. See the [project plan](docs/plans/JavaAsync-Project-Plan.md), the
+[interop guide](docs/interop.md) and the
 [language specification](docs/language-spec.md).
 
 | Works today | Not yet |
@@ -65,5 +66,6 @@ JavaAsync/
 ├── javaasync-grammar/       ANTLR grammar (fork of grammars-v4 Java, see UPSTREAM.md) and generated parser
 ├── javaasync-compiler/      analysis, code generation, CLI (javaasync.compiler.cli.Main)
 ├── examples/                sample .jasync sources, checked by the tests
-└── docs/language-spec.md   the language contract
+└── docs/                    language-spec.md (the language contract), interop.md (JDK APIs, threads,
+                             cancellation), plans/ (project plan)
 ```
