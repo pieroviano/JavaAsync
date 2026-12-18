@@ -154,6 +154,12 @@
         }
       }
     },
+    "semanticTokenModifiers": [
+      {
+        "id": "async",
+        "description": "A method that is declared async"
+      }
+    ],
     "configurationDefaults": {
       "files.readonlyInclude": {
         "**/generated-sources/javaasync/**": true,

@@ -172,6 +172,55 @@ describe('JavaAsync extension', function () {
     await vscode.commands.executeCommand('workbench.action.files.revert');
   });
 
+  it('answers hover, completion, definition, symbols, highlights, tokens and rename', async function () {
+    await api.whenRunning();
+    const doc = await vscode.workspace.openTextDocument(greeter);
+    await vscode.window.showTextDocument(doc);
+    const text = doc.getText();
+    const at = (needle: string, delta = 0) => doc.positionAt(text.indexOf(needle) + delta);
+    const run = <T>(command: string, ...args: unknown[]) => vscode.commands.executeCommand<T>(command, greeter, ...args);
+
+    const hovers = await waitFor('a hover on await', async () => {
+      const h = await run<vscode.Hover[]>('vscode.executeHoverProvider', at('await', 2));
+      return h?.length ? h : undefined;
+    });
+    const markdown = hovers.flatMap((h) => h.contents).map((c) => (typeof c === 'string' ? c : c.value)).join('\n');
+    assert.ok(markdown.includes('CompletableFuture<String> \u2192 String'), markdown);
+
+    const local = await run<vscode.Hover[]>('vscode.executeHoverProvider', at('prefix + name', 2));
+    assert.ok(local.map((h) => h.contents.map((c) => (typeof c === 'string' ? c : c.value)).join('')).join('').includes('String prefix'));
+
+    const symbols = await run<vscode.DocumentSymbol[]>('vscode.executeDocumentSymbolProvider');
+    assert.strictEqual(symbols[0].name, 'Greeter');
+    assert.deepStrictEqual(symbols[0].children.map((s) => s.name), ['greetAsync']);
+
+    const definitions = await run<(vscode.Location | vscode.LocationLink)[]>('vscode.executeDefinitionProvider', at('prefix + name', 2));
+    const target = 'targetUri' in definitions[0] ? definitions[0].targetUri : definitions[0].uri;
+    assert.strictEqual(path.basename(target.fsPath), 'Greeter.jasync');
+
+    const highlights = await run<vscode.DocumentHighlight[]>('vscode.executeDocumentHighlights', at('prefix + name', 2));
+    assert.strictEqual(highlights.length, 2);
+
+    const legend = await run<vscode.SemanticTokensLegend>('vscode.provideDocumentSemanticTokensLegend');
+    assert.ok(legend.tokenTypes.includes('method') && legend.tokenModifiers.includes('async'));
+    const tokens = await run<vscode.SemanticTokens>('vscode.provideDocumentSemanticTokens');
+    assert.ok(tokens.data.length >= 5 * 5, 'tokens: ' + tokens.data.length);
+
+    const rename = await run<vscode.WorkspaceEdit>('vscode.executeDocumentRenameProvider', at('prefix + name', 2), 'greeting');
+    assert.strictEqual(rename.get(greeter).length, 2);
+
+    await replaceAll(greeter, original.replace('return prefix + name;', 'return prefix.'));
+    const edited = doc.getText();
+    const dot = doc.positionAt(edited.indexOf('prefix.') + 'prefix.'.length);
+    const completions = await waitFor('members of a String', async () => {
+      const list = await run<vscode.CompletionList>('vscode.executeCompletionItemProvider', dot, '.');
+      return list?.items.length ? list : undefined;
+    });
+    const labels = completions.items.map((i) => (typeof i.label === 'string' ? i.label : i.label.label));
+    assert.ok(labels.includes('toUpperCase') && labels.includes('length'), labels.slice(0, 20).join(','));
+    assert.ok(!labels.includes('prefix'));
+  });
+
   it('restarts the server on command', async () => {
     await api.whenRunning();
     const before = api.client();

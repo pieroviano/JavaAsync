@@ -94,6 +94,10 @@ export class ProjectSync implements vscode.Disposable {
         } catch (e) {
           this.output.appendLine(`No class path for ${dir}: ${e}`);
         }
+        const roots = await this.javaSourceRoots(group[0]);
+        if (roots.length > 0) {
+          config.javaSourceRoots = roots;
+        }
       }
       projects.push(config);
       void this.offerSourcePath(dir);
@@ -101,6 +105,24 @@ export class ProjectSync implements vscode.Disposable {
     if (client === this.current && projects.length > 0) {
       this.output.appendLine(`Configuring ${projects.length} project(s): ${projects.map((p) => `${p.root} (${p.classPath?.length ?? 0} class path entries)`).join(', ')}`);
       await client.sendNotification(Methods.configure, { projects });
+    }
+  }
+
+  /** The folders with the project's Java sources, where go to definition looks for declarations. */
+  private async javaSourceRoots(file: string): Promise<string[]> {
+    const key = 'org.eclipse.jdt.ls.core.sourcePaths';
+    try {
+      const result = await vscode.commands.executeCommand<Record<string, unknown>>(
+        'java.execute.workspaceCommand',
+        'java.project.getSettings',
+        vscode.Uri.file(file).toString(),
+        [key],
+      );
+      const value = result?.[key];
+      return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && path.isAbsolute(v)) : [];
+    } catch (e) {
+      this.output.appendLine(`No Java source folders for ${file}: ${e}`);
+      return [];
     }
   }
 

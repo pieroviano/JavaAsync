@@ -7,6 +7,7 @@ export interface ProjectConfig {
   testSourceRoots?: string[];
   generatedRoot?: string;
   testGeneratedRoot?: string;
+  javaSourceRoots?: string[];
 }
 
 export interface LineParams {
