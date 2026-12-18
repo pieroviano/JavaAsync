@@ -13,7 +13,7 @@ public async CompletableFuture<String> loadAsync() {
 
 ## Status
 
-Early development. See the [project plan](JavaAsync-Project-Plan.md) and the
+Early development. See the [project plan](docs/plans/JavaAsync-Project-Plan.md) and the
 [language specification](docs/language-spec.md).
 
 | Works today | Not yet |
