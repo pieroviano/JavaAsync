@@ -1,0 +1,28 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    name: JDK ${{ matrix.java }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [ '17', '21', '25' ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - name: Extract a plain Java corpus from the JDK sources
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus"
+          unzip -q "$JAVA_HOME/lib/src.zip" 'java.base/java/util/*' 'java.base/java/lang/*' 'java.base/java/io/*' \
+            'java.base/java/nio/*' 'java.base/java/time/*' -d "$RUNNER_TEMP/corpus"
+      - name: Build and test
+        run: ./mvnw --batch-mode verify -Djavaasync.corpus="$RUNNER_TEMP/corpus"
