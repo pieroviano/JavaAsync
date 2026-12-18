@@ -24,6 +24,8 @@ Every change in the `.g4` files is marked with a `JavaAsync:` comment.
 - `expression`: `AWAIT expression` (`#AwaitExpression`) at unary-operator precedence, only inside an async
   method body (predicate `isAwaitKeyword()`).
 - `JavaAsyncParserBase.IsNotIdentifierAssign`: `ASYNC` and `AWAIT` added to the identifier tokens.
+- Fix: `classType` no longer repeats its first part without a `.` separator; upstream parsed the type pattern
+  `o instanceof String s` as a class type `String s`.
 
 `async` and `await` are not added to `typeIdentifier`, so a type named `async` or `await` is not supported.
 

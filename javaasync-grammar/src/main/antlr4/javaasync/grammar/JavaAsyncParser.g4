@@ -274,10 +274,10 @@ arrayInitializer
     : '{' (variableInitializer (',' variableInitializer)* ','?)? '}'
     ;
 
-classType:
-    (
-      ( packageName '.' annotation* )? typeIdentifier typeArguments?
-    )+ ( '.' annotation* typeIdentifier typeArguments? )*
+classType
+    // JavaAsync: upstream repeats this group with '+', so "String s" parsed as one class type and type patterns
+    // ("o instanceof String s") were never recognized.
+    : ( packageName '.' annotation* )? typeIdentifier typeArguments? ( '.' annotation* typeIdentifier typeArguments? )*
     ;
 
 packageName:

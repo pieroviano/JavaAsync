@@ -163,4 +163,22 @@ class JavaAsyncParserTest {
 
         assertFalse(p.find(PrimaryExpressionContext.class).isEmpty());
     }
+
+    @Test
+    void typePatternsAreParsedAsPatterns() {
+        Parsing p = Parsing.parseClean(inClass("""
+                boolean m(Object o) {
+                    java.util.Map.Entry<String, Integer> e = null;
+                    return o instanceof String s && !s.isEmpty() || o instanceof java.util.List<?> l && l.isEmpty()
+                            || o instanceof Number;
+                }
+                """));
+
+        List<JavaAsyncParser.InstanceOfOperatorExpressionContext> tests =
+                p.find(JavaAsyncParser.InstanceOfOperatorExpressionContext.class);
+        assertEquals(3, tests.size());
+        assertEquals("s", tests.get(0).pattern().variableDeclarators().getText());
+        assertEquals("l", tests.get(1).pattern().variableDeclarators().getText());
+        assertEquals("Number", tests.get(2).typeType().getText());
+    }
 }
