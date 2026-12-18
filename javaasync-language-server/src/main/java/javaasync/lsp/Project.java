@@ -4,7 +4,10 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import javaasync.compiler.ide.Analysis;
 import javaasync.compiler.ide.Workspace;
 
 /**
@@ -23,6 +26,10 @@ final class Project implements AutoCloseable {
     private List<Path> testSourceRoots = List.of();
     private Path generatedRoot;
     private Path testGeneratedRoot;
+    private List<Path> javaSourceRoots = List.of();
+    private long version;
+    private final Map<String, Analysis> analyses = new HashMap<>();
+    private final Map<String, Long> analysisVersions = new HashMap<>();
 
     Project(ProjectConfig config) {
         this.root = toPath(config.root()).toAbsolutePath().normalize();
@@ -42,12 +49,59 @@ final class Project implements AutoCloseable {
                 : root.resolve("target/generated-test-sources/javaasync");
         List<Path> all = new ArrayList<>(sourceRoots);
         all.addAll(testSourceRoots);
+        javaSourceRoots = paths(config.javaSourceRoots(), maven
+                ? List.of(root.resolve("src/main/java"), root.resolve("src/test/java")) : List.of(root));
         workspace.setSourcePath(all);
         workspace.setClassPath(paths(config.classPath(), List.of()));
+        invalidate();
     }
 
     Path root() {
         return root;
+    }
+
+    /** Forget the analyses: a document, the class path or the files on disk changed. */
+    synchronized void invalidate() {
+        version++;
+        analyses.clear();
+        analysisVersions.clear();
+    }
+
+    /**
+     * The analysis of a document as it is now; the last one is reused until something changes, so that requests
+     * that follow the diagnostics (hover, highlight, ...) cost nothing. Call on the compiler thread.
+     */
+    Analysis analyze(String uri) {
+        long seen;
+        synchronized (this) {
+            seen = version;
+            Analysis cached = analyses.get(uri);
+            if (cached != null && analysisVersions.get(uri) == seen) {
+                return cached;
+            }
+        }
+        Analysis fresh = workspace.analyze(uri);
+        synchronized (this) {
+            if (version == seen) {
+                analyses.put(uri, fresh);
+                analysisVersions.put(uri, seen);
+            }
+        }
+        return fresh;
+    }
+
+    void setDocument(String uri, String text) {
+        workspace.setDocument(uri, text);
+        invalidate();
+    }
+
+    void closeDocument(String uri) {
+        workspace.closeDocument(uri);
+        invalidate();
+    }
+
+    synchronized List<Path> javaSourceRoots() {
+        return javaSourceRoots;
     }
 
     Workspace workspace() {

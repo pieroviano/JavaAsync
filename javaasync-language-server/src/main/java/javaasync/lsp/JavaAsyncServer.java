@@ -22,7 +22,29 @@ import javaasync.compiler.SourceMap;
 import javaasync.compiler.ide.Analysis;
 import javaasync.compiler.ide.Generated;
 import javaasync.compiler.ide.Problem;
+import org.eclipse.lsp4j.CodeAction;
+import org.eclipse.lsp4j.CodeActionKind;
+import org.eclipse.lsp4j.CodeActionOptions;
+import org.eclipse.lsp4j.CodeActionParams;
+import org.eclipse.lsp4j.CompletionOptions;
+import org.eclipse.lsp4j.CompletionParams;
+import org.eclipse.lsp4j.DefinitionParams;
 import org.eclipse.lsp4j.DidChangeConfigurationParams;
+import org.eclipse.lsp4j.DocumentHighlightParams;
+import org.eclipse.lsp4j.DocumentSymbolParams;
+import org.eclipse.lsp4j.FoldingRangeRequestParams;
+import org.eclipse.lsp4j.HoverParams;
+import org.eclipse.lsp4j.PrepareRenameParams;
+import org.eclipse.lsp4j.RenameOptions;
+import org.eclipse.lsp4j.RenameParams;
+import org.eclipse.lsp4j.SemanticTokensParams;
+import org.eclipse.lsp4j.SemanticTokensWithRegistrationOptions;
+import org.eclipse.lsp4j.SignatureHelpOptions;
+import org.eclipse.lsp4j.SignatureHelpParams;
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
+import org.eclipse.lsp4j.jsonrpc.messages.Either;
+import org.eclipse.lsp4j.jsonrpc.messages.Either3;
+import java.util.function.Supplier;
 import org.eclipse.lsp4j.DidChangeTextDocumentParams;
 import org.eclipse.lsp4j.DidChangeWatchedFilesParams;
 import org.eclipse.lsp4j.DidCloseTextDocumentParams;
@@ -79,6 +101,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
     private final Map<String, List<org.eclipse.lsp4j.Diagnostic>> generationDiagnostics = new ConcurrentHashMap<>();
     /** The generated file of each source (normalized document URI) written in this session. */
     private final Map<String, Path> outputs = new ConcurrentHashMap<>();
+    private final LanguageFeatures features = new LanguageFeatures(projects, this::openTextOf);
     private volatile LanguageClient client;
     private boolean shutdown;
 
@@ -116,6 +139,23 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
         sync.setChange(TextDocumentSyncKind.Full);
         sync.setSave(new SaveOptions(false));
         capabilities.setTextDocumentSync(sync);
+        capabilities.setHoverProvider(true);
+        capabilities.setCompletionProvider(new CompletionOptions(false, List.of(".")));
+        SignatureHelpOptions signatureHelp = new SignatureHelpOptions(List.of("(", ","));
+        signatureHelp.setRetriggerCharacters(List.of(","));
+        capabilities.setSignatureHelpProvider(signatureHelp);
+        capabilities.setDefinitionProvider(true);
+        capabilities.setDocumentSymbolProvider(true);
+        capabilities.setFoldingRangeProvider(true);
+        capabilities.setDocumentHighlightProvider(true);
+        SemanticTokensWithRegistrationOptions tokens = new SemanticTokensWithRegistrationOptions(LanguageFeatures.LEGEND);
+        tokens.setFull(true);
+        capabilities.setSemanticTokensProvider(tokens);
+        CodeActionOptions codeActions = new CodeActionOptions(List.of(CodeActionKind.QuickFix));
+        capabilities.setCodeActionProvider(codeActions);
+        RenameOptions rename = new RenameOptions();
+        rename.setPrepareProvider(true);
+        capabilities.setRenameProvider(rename);
         InitializeResult result = new InitializeResult(capabilities);
         result.setServerInfo(new ServerInfo("JavaAsync Language Server", version()));
         return CompletableFuture.completedFuture(result);
@@ -168,7 +208,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
                 return;
             }
             openDocuments.put(uri, params.getTextDocument().getText());
-            projects.forFile(uri).workspace().setDocument(uri, params.getTextDocument().getText());
+            projects.forFile(uri).setDocument(uri, params.getTextDocument().getText());
             schedule(uri, 0, false);
         }
 
@@ -181,7 +221,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
             // Full sync: the last change holds the whole text.
             String text = params.getContentChanges().get(params.getContentChanges().size() - 1).getText();
             openDocuments.put(uri, text);
-            projects.forFile(uri).workspace().setDocument(uri, text);
+            projects.forFile(uri).setDocument(uri, text);
             generationDiagnostics.remove(uri);
             schedule(uri, debounceMillis, false);
         }
@@ -197,8 +237,74 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
                 f.cancel(false);
             }
             generationDiagnostics.remove(uri);
-            projects.forFile(uri).workspace().closeDocument(uri);
+            projects.forFile(uri).closeDocument(uri);
             publish(uri, List.of());
+        }
+
+        @Override
+        public CompletableFuture<org.eclipse.lsp4j.Hover> hover(HoverParams p) {
+            return request("hover", () -> features.hover(p.getTextDocument().getUri(), p.getPosition()));
+        }
+
+        @Override
+        public CompletableFuture<Either<List<org.eclipse.lsp4j.CompletionItem>, org.eclipse.lsp4j.CompletionList>> completion(
+                CompletionParams p) {
+            return request("completion", () -> Either.forRight(
+                    features.complete(p.getTextDocument().getUri(), p.getPosition())));
+        }
+
+        @Override
+        public CompletableFuture<org.eclipse.lsp4j.SignatureHelp> signatureHelp(SignatureHelpParams p) {
+            return request("signatureHelp", () -> features.signatureHelp(p.getTextDocument().getUri(), p.getPosition()));
+        }
+
+        @Override
+        public CompletableFuture<Either<List<? extends org.eclipse.lsp4j.Location>, List<? extends org.eclipse.lsp4j.LocationLink>>> definition(
+                DefinitionParams p) {
+            return request("definition", () -> Either.forLeft(
+                    features.definition(p.getTextDocument().getUri(), p.getPosition())));
+        }
+
+        @Override
+        public CompletableFuture<List<Either<org.eclipse.lsp4j.SymbolInformation, org.eclipse.lsp4j.DocumentSymbol>>> documentSymbol(
+                DocumentSymbolParams p) {
+            return request("documentSymbol", () -> features.documentSymbols(p.getTextDocument().getUri()).stream()
+                    .map(s -> Either.<org.eclipse.lsp4j.SymbolInformation, org.eclipse.lsp4j.DocumentSymbol>forRight(s))
+                    .toList());
+        }
+
+        @Override
+        public CompletableFuture<List<org.eclipse.lsp4j.FoldingRange>> foldingRange(FoldingRangeRequestParams p) {
+            return request("foldingRange", () -> features.foldingRanges(p.getTextDocument().getUri()));
+        }
+
+        @Override
+        public CompletableFuture<List<? extends org.eclipse.lsp4j.DocumentHighlight>> documentHighlight(
+                DocumentHighlightParams p) {
+            return request("documentHighlight", () -> features.highlights(p.getTextDocument().getUri(), p.getPosition()));
+        }
+
+        @Override
+        public CompletableFuture<org.eclipse.lsp4j.SemanticTokens> semanticTokensFull(SemanticTokensParams p) {
+            return request("semanticTokens", () -> features.semanticTokens(p.getTextDocument().getUri()));
+        }
+
+        @Override
+        public CompletableFuture<List<Either<org.eclipse.lsp4j.Command, CodeAction>>> codeAction(CodeActionParams p) {
+            return request("codeAction", () -> features.codeActions(p.getTextDocument().getUri(),
+                    p.getContext().getDiagnostics()).stream()
+                    .map(a -> Either.<org.eclipse.lsp4j.Command, CodeAction>forRight(a)).toList());
+        }
+
+        @Override
+        public CompletableFuture<Either3<org.eclipse.lsp4j.Range, org.eclipse.lsp4j.PrepareRenameResult,
+                org.eclipse.lsp4j.PrepareRenameDefaultBehavior>> prepareRename(PrepareRenameParams p) {
+            return request("prepareRename", () -> features.prepareRename(p.getTextDocument().getUri(), p.getPosition()));
+        }
+
+        @Override
+        public CompletableFuture<org.eclipse.lsp4j.WorkspaceEdit> rename(RenameParams p) {
+            return request("rename", () -> features.rename(p.getTextDocument().getUri(), p.getPosition(), p.getNewName()));
         }
 
         @Override
@@ -209,7 +315,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
             }
             if (params.getText() != null) {
                 openDocuments.put(uri, params.getText());
-                projects.forFile(uri).workspace().setDocument(uri, params.getText());
+                projects.forFile(uri).setDocument(uri, params.getText());
             }
             schedule(uri, 0, true);
         }
@@ -224,6 +330,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
         @Override
         public void didChangeWatchedFiles(DidChangeWatchedFilesParams params) {
             boolean refresh = false;
+            projects.all().forEach(Project::invalidate);
             for (org.eclipse.lsp4j.FileEvent e : params.getChanges()) {
                 if (!e.getUri().endsWith(".jasync")) {
                     continue;
@@ -264,7 +371,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
                 }
             }
             // Documents may now belong to another project.
-            openDocuments.forEach((uri, text) -> projects.forFile(uri).workspace().setDocument(uri, text));
+            openDocuments.forEach((uri, text) -> projects.forFile(uri).setDocument(uri, text));
             new ArrayList<>(openDocuments.keySet()).forEach(u -> schedule(u, 0, false));
         });
     }
@@ -346,6 +453,35 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
 
     // --- the work ----------------------------------------------------------------------------------------------
 
+    /** Runs a language feature on the compiler thread. Refusals (rename) reach the client; other failures are logged. */
+    private <T> CompletableFuture<T> request(String name, Supplier<T> work) {
+        return CompletableFuture.supplyAsync(() -> {
+            long start = System.nanoTime();
+            try {
+                return work.get();
+            } catch (ResponseErrorException e) {
+                throw e;
+            } catch (RuntimeException | StackOverflowError e) {
+                log(MessageType.Error, name + " failed: " + e);
+                return null;
+            } finally {
+                long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                if (millis > 150) {
+                    log(MessageType.Log, name + " took " + millis + " ms");
+                }
+            }
+        }, executor);
+    }
+
+    private String openTextOf(String normalizedUri) {
+        for (Map.Entry<String, String> e : openDocuments.entrySet()) {
+            if (normalizeKey(e.getKey()).equals(normalizedUri)) {
+                return e.getValue();
+            }
+        }
+        return null;
+    }
+
     private void schedule(String uri, long delayMillis, boolean save) {
         if (shutdown || executor.isShutdown()) {
             return;
@@ -400,7 +536,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
         Project project = projects.forFile(uri);
         Analysis analysis;
         try {
-            analysis = project.workspace().analyze(uri);
+            analysis = project.analyze(uri);
         } catch (IllegalArgumentException e) {
             return false; // closed in the meantime
         }

@@ -13,11 +13,18 @@ import java.util.List;
  * @param testSourceRoots   directories with the test {@code .jasync} files
  * @param generatedRoot     where the Java for the main sources is written
  * @param testGeneratedRoot where the Java for the test sources is written
+ * @param javaSourceRoots   directories with the project's {@code .java} files, where go to definition looks
  */
 public record ProjectConfig(String root, List<String> classPath, List<String> sourceRoots,
-                            List<String> testSourceRoots, String generatedRoot, String testGeneratedRoot) {
+                            List<String> testSourceRoots, String generatedRoot, String testGeneratedRoot,
+                            List<String> javaSourceRoots) {
+
+    public ProjectConfig(String root, List<String> classPath, List<String> sourceRoots, List<String> testSourceRoots,
+                         String generatedRoot, String testGeneratedRoot) {
+        this(root, classPath, sourceRoots, testSourceRoots, generatedRoot, testGeneratedRoot, null);
+    }
 
     public ProjectConfig(String root) {
-        this(root, null, null, null, null, null);
+        this(root, null, null, null, null, null, null);
     }
 }

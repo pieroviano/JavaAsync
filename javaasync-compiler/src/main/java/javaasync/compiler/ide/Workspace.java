@@ -233,10 +233,12 @@ public final class Workspace implements AutoCloseable {
             if (result.isPresent()) {
                 return result;
             }
-            // An unclosed call: put an argument and the parenthesis at the cursor, and end the statement if needed.
-            String head = text.substring(0, cursor) + EditorSession.CURSOR + ")";
-            for (String tail : new String[] {text.substring(cursor), ";" + text.substring(cursor)}) {
-                result = analyzeWith(key, head + tail).signatureAt(cursor);
+            // An empty argument, or an unclosed call: put an argument (and the parenthesis) at the cursor, and end
+            // the statement if needed.
+            String rest = text.substring(cursor);
+            for (String patch : new String[] {EditorSession.CURSOR + rest, EditorSession.CURSOR + ")" + rest,
+                    EditorSession.CURSOR + ");" + rest}) {
+                result = analyzeWith(key, text.substring(0, cursor) + patch).signatureAt(cursor);
                 if (result.isPresent()) {
                     return result;
                 }
