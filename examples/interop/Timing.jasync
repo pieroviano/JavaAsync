@@ -1,0 +1,48 @@
+package examples.interop;
+
+import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
+
+/** Delays and timeouts with JDK scheduling APIs (Java 9+): no thread is blocked while waiting. */
+public class Timing {
+
+    /** A stage that completes after {@code millis}; awaiting it is a non-blocking sleep. */
+    public static CompletableFuture<Void> delay(long millis) {
+        return CompletableFuture.runAsync(() -> { }, CompletableFuture.delayedExecutor(millis, TimeUnit.MILLISECONDS));
+    }
+
+    /** Retries an operation that fails with IOException, waiting longer after each failure. */
+    public async CompletableFuture<String> retry(Supplier<CompletableFuture<String>> operation, int attempts,
+                                                 long backoffMillis) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return await operation.get();
+            } catch (IOException e) {
+                if (attempt == attempts) {
+                    throw e;
+                }
+                await delay(backoffMillis * attempt);
+            }
+        }
+    }
+
+    /**
+     * Fails with TimeoutException if the operation takes longer than {@code millis}. {@code copy()} keeps the
+     * caller's future untouched: {@code orTimeout} completes the future it is called on.
+     */
+    public async CompletableFuture<String> withTimeout(CompletableFuture<String> operation, long millis) {
+        try {
+            return await operation.copy().orTimeout(millis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            return "timed out after " + millis + " ms";
+        }
+    }
+
+    /** Uses a default value if the operation takes longer than {@code millis}. */
+    public async CompletableFuture<String> withDefault(CompletableFuture<String> operation, long millis) {
+        return await operation.copy().completeOnTimeout("default", millis, TimeUnit.MILLISECONDS);
+    }
+}

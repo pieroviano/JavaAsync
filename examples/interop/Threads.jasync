@@ -1,0 +1,24 @@
+package examples.interop;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+
+/**
+ * Where code runs. JavaAsync never chooses an executor: after an {@code await}, the method continues on the thread
+ * that completed the awaited stage, or on the current thread if the stage was already complete. Code that must run
+ * on a given executor is submitted there, and its result awaited.
+ */
+public class Threads {
+
+    static String name() {
+        return Thread.currentThread().getName();
+    }
+
+    public async CompletableFuture<String> trace(CompletableFuture<String> source, Executor target) {
+        String caller = name();
+        String value = await source;
+        String afterSource = name();
+        String onTarget = await CompletableFuture.supplyAsync(Threads::name, target);
+        return value + ": " + caller + " -> " + afterSource + ", work on " + onTarget;
+    }
+}

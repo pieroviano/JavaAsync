@@ -1,0 +1,35 @@
+package examples.interop;
+
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * Cooperative cancellation with plain JDK types. Cancelling the future returned by an async method completes it
+ * but does not stop the method body; to stop work, pass a signal the body can observe. Here the signal is a
+ * {@code CompletableFuture<Void>} the caller completes, so it can also be awaited and combined.
+ */
+public class Cancellation {
+
+    /** Does up to {@code steps} steps, checking the signal between them. */
+    public async CompletableFuture<Integer> work(int steps, CompletableFuture<Void> cancelled) {
+        int done = 0;
+        while (done < steps) {
+            if (cancelled.isDone()) {
+                throw new CancellationException("cancelled after " + done + " steps");
+            }
+            await Timing.delay(1);
+            done++;
+        }
+        return done;
+    }
+
+    /** Stops waiting for {@code operation} as soon as the signal completes. */
+    public async CompletableFuture<String> awaitUnlessCancelled(CompletableFuture<String> operation,
+                                                                CompletableFuture<Void> cancelled) {
+        await CompletableFuture.anyOf(operation, cancelled);
+        if (!operation.isDone()) {
+            throw new CancellationException("cancelled while waiting");
+        }
+        return await operation;
+    }
+}

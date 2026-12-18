@@ -1,0 +1,51 @@
+package examples.interop;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+
+/**
+ * Composing futures with the JDK's own combinators. {@code await} suspends on any {@code CompletionStage}, so
+ * {@code allOf} and {@code anyOf} need no adapter.
+ */
+public class Composition {
+    private final Executor executor;
+
+    public Composition(Executor executor) {
+        this.executor = executor;
+    }
+
+    /** Starts both lookups before awaiting, so they run concurrently; then waits for both. */
+    public async CompletableFuture<String> both(String a, String b) {
+        CompletableFuture<String> first = lookup(a);
+        CompletableFuture<String> second = lookup(b);
+        await CompletableFuture.allOf(first, second);
+        // Both are complete: these awaits continue immediately, without blocking.
+        return await first + " " + await second;
+    }
+
+    /** Completes with whichever lookup finishes first. */
+    public async CompletableFuture<String> first(List<String> names) {
+        CompletableFuture<?>[] lookups = names.stream().map(this::lookup).toArray(n -> new CompletableFuture<?>[n]);
+        Object winner = await CompletableFuture.anyOf(lookups);
+        return (String) winner;
+    }
+
+    /** Starts all lookups, then collects the results in order. */
+    public async CompletableFuture<List<String>> all(List<String> names) {
+        List<CompletableFuture<String>> lookups = new ArrayList<>();
+        for (String name : names) {
+            lookups.add(lookup(name));
+        }
+        List<String> results = new ArrayList<>();
+        for (CompletableFuture<String> lookup : lookups) {
+            results.add(await lookup);
+        }
+        return results;
+    }
+
+    private CompletableFuture<String> lookup(String name) {
+        return CompletableFuture.supplyAsync(name::toUpperCase, executor);
+    }
+}
