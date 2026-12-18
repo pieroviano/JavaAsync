@@ -8,13 +8,17 @@ import javaasync.compiler.SourceFile;
 import javaasync.grammar.JavaAsyncLexer;
 import javaasync.grammar.JavaAsyncParser;
 import javaasync.grammar.JavaAsyncParserBase;
+import org.antlr.v4.runtime.BailErrorStrategy;
 import org.antlr.v4.runtime.BaseErrorListener;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.DefaultErrorStrategy;
 import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.atn.PredictionMode;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
 
 /** A parsed compilation unit, with its token stream (for source-preserving rewriting) and syntax errors. */
 public final class ParsedUnit {
@@ -47,8 +51,22 @@ public final class ParsedUnit {
         tokens = new CommonTokenStream(lexer);
         JavaAsyncParser parser = new JavaAsyncParser(tokens);
         parser.removeErrorListeners();
-        parser.addErrorListener(listener);
-        tree = parser.compilationunit();
+        // Two stages, as the ANTLR documentation recommends: the fast SLL prediction gives the tree of correct
+        // input (the same as full LL); input with errors is parsed again with full LL to report the errors.
+        parser.getInterpreter().setPredictionMode(PredictionMode.SLL);
+        parser.setErrorHandler(new BailErrorStrategy());
+        JavaAsyncParser.CompilationunitContext parsed;
+        try {
+            parsed = parser.compilationunit();
+        } catch (ParseCancellationException e) {
+            tokens.seek(0);
+            parser.reset();
+            parser.addErrorListener(listener);
+            parser.setErrorHandler(new DefaultErrorStrategy());
+            parser.getInterpreter().setPredictionMode(PredictionMode.LL);
+            parsed = parser.compilationunit();
+        }
+        tree = parsed;
     }
 
     public static ParsedUnit parse(SourceFile source) {
