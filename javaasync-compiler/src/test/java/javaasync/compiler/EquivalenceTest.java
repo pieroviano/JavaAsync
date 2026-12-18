@@ -925,6 +925,27 @@ class EquivalenceTest {
                 Supplier<Object> f = () -> field;
                 return s + field + f.get();
                 """);
+        scenario("textBlocksKeepTheirLines", """
+                await v(1);
+                if (field != null) {
+                    final String K = \"""
+                  k
+                  \""";
+                    String s = \"""
+                left
+                        deeper
+                \""";
+                    return s + K + await v("");
+                }
+                if (field != null) {
+                    String s = \"""
+                  left
+                    right
+                \""";
+                    return s;
+                }
+                return "";
+                """);
         scenario("catchThrowable", """
                 try {
                     await fail("x");

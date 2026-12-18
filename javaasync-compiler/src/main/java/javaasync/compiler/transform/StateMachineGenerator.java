@@ -56,6 +56,8 @@ public final class StateMachineGenerator {
 
     private static final String INDENT = "    ";
     private static final String RETVAL = "$frame.$retval";
+    /** Marks a line of a text block, to be emitted unchanged: a noncharacter, not expected at a line start. */
+    private static final String VERBATIM_LINE = "\uFFFF";
     private static final Set<String> ASSIGNMENT_OPERATORS =
             Set.of("=", "+=", "-=", "*=", "/=", "&=", "|=", "^=", ">>=", ">>>=", "<<=", "%=");
     private static final Map<String, String> UNBOXED = Map.of(
@@ -214,7 +216,7 @@ public final class StateMachineGenerator {
         b.append(i1).append("// JavaAsync: state machine for async method '").append(method.name().getText())
                 .append("'. Variables used across 'await' are fields of $Frame.").append(nl);
         for (String c : constantDeclarations) {
-            b.append(i1).append(c).append(nl);
+            b.append(i1).append(c.replace(VERBATIM_LINE, "")).append(nl);
         }
         b.append(i1).append("final class $Frame {").append(nl);
         b.append(i2).append("int $state;").append(nl);
@@ -1691,7 +1693,9 @@ public final class StateMachineGenerator {
         }
         String field = v == null ? null : hoisted.get(v.id());
         if (field == null) {
-            return t.getText();
+            // The lines of a text block are its value: they are emitted as written, not re-indented.
+            return t.getType() == JavaAsyncLexer.TEXT_BLOCK ? t.getText().replace("\n", "\n" + VERBATIM_LINE)
+                    : t.getText();
         }
         TerminalNode node = terminals.get(t.getTokenIndex());
         if (node == null || !isCaptured(node)) {
@@ -1857,6 +1861,10 @@ public final class StateMachineGenerator {
         String[] lines = text.split("\r?\n", -1);
         for (int i = 0; i < lines.length; i++) {
             String l = lines[i];
+            if (l.startsWith(VERBATIM_LINE)) {
+                current.code.append(l.substring(VERBATIM_LINE.length())).append(nl);
+                continue;
+            }
             if (i > 0 && source) {
                 l = l.startsWith(from) ? l.substring(from.length()) : l.stripLeading();
             }
