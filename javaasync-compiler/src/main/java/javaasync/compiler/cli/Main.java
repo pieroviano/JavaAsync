@@ -46,7 +46,8 @@ public final class Main {
     static final String SOURCE_EXTENSION = ".jasync";
 
     private static final String USAGE = """
-            Usage: javaasync -d <output-dir> [-cp <path>] [-encoding <charset>] [--source-map]
+            Usage: javaasync -d <output-dir> [-cp <path>] [-sourcepath <path>] [-encoding <charset>]
+ * [--source-map]
                             [--diagnostics=json] <file-or-directory>...
 
             Translates JavaAsync sources to standard Java sources.
@@ -56,6 +57,8 @@ public final class Main {
               -d <dir>     Directory for the generated .java files (required).
               -cp <path>, -classpath <path>, --class-path <path>
                            Classes and jars the sources use, separated by '%s'.
+              -sourcepath <path>, --source-path <path>
+                           Roots of .java sources the sources use, for types that are not compiled yet.
               -encoding <charset>
                            Encoding of the sources (default UTF-8); output is written in the same encoding.
               --source-map  Also write <name>.java.jasyncmap next to each generated file: a JSON map from the
@@ -80,6 +83,7 @@ public final class Main {
     public static int run(String[] args, PrintStream out, PrintStream err) {
         Path outputDir = null;
         List<Path> classPath = new ArrayList<>();
+        List<Path> sourcePath = new ArrayList<>();
         List<Path> inputs = new ArrayList<>();
         Charset encoding = StandardCharsets.UTF_8;
         boolean sourceMaps = false;
@@ -124,6 +128,16 @@ public final class Main {
                         }
                     }
                 }
+                case "-sourcepath", "--source-path" -> {
+                    if (++i == args.length) {
+                        return usageError(err, "missing path after " + arg);
+                    }
+                    for (String entry : args[i].split(File.pathSeparator)) {
+                        if (!entry.isEmpty()) {
+                            sourcePath.add(Paths.get(entry));
+                        }
+                    }
+                }
                 default -> {
                     if (arg.startsWith("-")) {
                         return usageError(err, "unknown option " + arg);
@@ -147,7 +161,7 @@ public final class Main {
             if (files.isEmpty()) {
                 return usageError(err, "no " + SOURCE_EXTENSION + " files found");
             }
-            return compile(files, outputDir, new CompilerOptions(classPath), encoding, sourceMaps, jsonDiagnostics,
+            return compile(files, outputDir, new CompilerOptions(classPath, sourcePath), encoding, sourceMaps, jsonDiagnostics,
                     out, err);
         } catch (IOException | UncheckedIOException e) {
             err.println("javaasync: error: " + e.getMessage());

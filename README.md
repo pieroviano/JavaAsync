@@ -36,8 +36,8 @@ They are never miscompiled.
 
 ## Requirements
 
-- The transpiler needs a **JDK** (not a JRE), version 17 or later, because it
-  type-checks the code with `javac`. It is tested on JDK 17, 21 and 25.
+- The transpiler needs a **JDK** (not a JRE), version 25 or later, because it
+  type-checks the code with `javac`. It is tested on JDK 25.
 - The generated code compiles with any JDK that accepts the input itself. It uses
   only `CompletableFuture` and `CompletionStage` APIs that have existed since
   Java 8.
@@ -49,7 +49,7 @@ Download `javaasync-compiler-0.1.0-cli.jar` from the
 nothing else on the class path. Or build from source:
 
 ```shell
-# JAVA_HOME must point to a JDK 17+
+# JAVA_HOME must point to a JDK 25+
 ./mvnw verify          # Windows: mvnw.cmd verify
 ```
 
@@ -125,11 +125,11 @@ shows them as `$frame.name`.
 The tests compile the generated code with `javac` (`-Xlint:all -Werror`) and run
 it. `EquivalenceTest` checks that each scenario behaves exactly like the same code
 run synchronously, with futures that are already complete and with futures that
-complete later. CI builds on JDK 17, 21 and 25.
+complete later. CI builds on JDK 25.
 
 ```text
 JavaAsync/
-├── pom.xml                  parent build (Java 17, ANTLR 4.13.2, JUnit 6)
+├── pom.xml                  parent build (Java 25, ANTLR 4.13.2, JUnit 6)
 ├── javaasync-grammar/       ANTLR grammar (fork of grammars-v4 Java, see UPSTREAM.md) and generated parser
 ├── javaasync-compiler/      analysis, code generation, CLI (javaasync.compiler.cli.Main)
 ├── examples/                sample .jasync sources, checked by the tests

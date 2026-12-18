@@ -227,6 +227,31 @@ class JavaAsyncCompilerTest {
     }
 
     @Test
+    void typesOfTheSourcePathAreUsedAndTheirErrorsReportedAtTheirFile(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root)
+            throws java.io.IOException {
+        java.nio.file.Path pkg = java.nio.file.Files.createDirectories(root.resolve("demo"));
+        java.nio.file.Files.writeString(pkg.resolve("Helper.java"),
+                "package demo;\npublic class Helper { public static int one() { return 1; } }\n");
+        String text = "package demo;\nimport java.util.concurrent.CompletableFuture;\npublic class Example {\n"
+                + "    async CompletableFuture<Integer> m() { return await CompletableFuture.completedFuture(Helper.one()); }\n}\n";
+        SourceFile source = new SourceFile("src/Example.jasync", text);
+
+        assertFalse(compiler.compile(List.of(source), CompilerOptions.defaults()).get(0).diagnostics().isEmpty(),
+                "Helper is not known without the source path");
+        CompilationResult result = compiler.compile(List.of(source),
+                new CompilerOptions(List.of(), List.of(root))).get(0);
+        assertEquals(List.of(), result.diagnostics());
+        assertTrue(result.javaSource().isPresent());
+
+        java.nio.file.Files.writeString(pkg.resolve("Helper.java"),
+                "package demo;\npublic class Helper { public static int one() { return \"x\"; } }\n");
+        List<Diagnostic> errors = compiler.compile(List.of(source),
+                new CompilerOptions(List.of(), List.of(root))).get(0).diagnostics();
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).message().contains("incompatible types"), errors.toString());
+    }
+
+    @Test
     void sourceFileBaseName() {
         assertEquals("Example", new SourceFile("a/b\\Example.jasync", "").baseName());
         assertEquals("Example", new SourceFile("Example", "").baseName());

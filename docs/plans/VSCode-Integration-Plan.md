@@ -63,7 +63,7 @@ Missing:
 └──────────────────────────────────────────────────────────────┘
           │ LSP                              ▲ files on disk
           ▼                                  │
-┌───────────── JavaAsync language server (Java 17+) ──────────────┐
+┌───────────── JavaAsync language server (Java 25+) ──────────────┐
 │  lsp4j front end                                                │
 │  javaasync-compiler IDE API:                                    │
 │   - parse + desugar + javac analysis per keystroke (debounced)  │
@@ -115,7 +115,7 @@ They run before any production code.
 | S2 | Does vscode-java-debug honor JSR-45 `SourceDebugExtension` (SMAP)? Can it bind breakpoints and show stack frames in a non-`.java` file? | Compile a class by hand, inject an SMAP with ASM, then set a breakpoint in the mapped `.jasync` file. The `contributes.breakpoints` entry for the language is required. | Phase 5 uses fallback B: the extension mirrors `.jasync` breakpoints to generated lines and shows `// line N`. |
 | S3 | Can the extension get the resolved classpath and source roots of the project that owns a file? The candidate is `java.execute.workspaceCommand` → `java.project.getClasspaths`, as used by vscode-java-test. | Call it from a scratch extension on a Maven project and on an unmanaged folder. | The language server reads the classpath from the Maven plugin's output (`target/javaasync/classpath.txt`). |
 | S4 | Is javac analysis fast enough per keystroke? | Time `JavacAttribution` on a 500-line `.jasync` file with a Spring-sized classpath, cold and warm, reusing one `JavacFileManager`. | Analyze only the changed method body with the rest of the class as stubs, or debounce longer and show syntax errors first. |
-| S5 | Which Java runtime runs the server? It needs `jdk.compiler`. Does the JRE embedded in redhat.java include it? | Inspect the embedded runtime's `release` and `java --list-modules`. | Require a JDK 17+ (setting `javaasync.jdk.home`, then `JAVA_HOME`, then `java.jdt.ls.java.home`) and report a clear error. |
+| S5 | Which Java runtime runs the server? It needs `jdk.compiler`. Does the JRE embedded in redhat.java include it? | Inspect the embedded runtime's `release` and `java --list-modules`. | Require a JDK 25+ (setting `javaasync.jdk.home`, then `JAVA_HOME`, then `java.jdt.ls.java.home`) and report a clear error. |
 
 ### Phase 0 results
 
@@ -332,7 +332,7 @@ The compiler must serve an editor. A one-shot CLI is not enough.
         line, so that the output does not depend on the directory it was built from). The golden files changed by
         that line.
 
-Done when: the API is covered by unit tests, and the existing 139 tests still pass on JDK 17/21/25.
+Done when: the API is covered by unit tests, and the existing 139 tests still pass on JDK 25.
 
 ### Phase 2 --- Build integration (Maven)
 

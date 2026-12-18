@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lifecycleMappingMetadata>
+  <pluginExecutions>
+    <!-- Generate on project import and on every incremental build, so that the Java tooling sees the files. -->
+    <pluginExecution>
+      <pluginExecutionFilter>
+        <goals>
+          <goal>generate</goal>
+          <goal>generate-test</goal>
+        </goals>
+      </pluginExecutionFilter>
+      <action>
+        <execute>
+          <runOnIncremental>true</runOnIncremental>
+          <runOnConfiguration>true</runOnConfiguration>
+        </execute>
+      </action>
+    </pluginExecution>
+    <!-- The IDE writes its own class files; the debug information is added by the JavaAsync language server. -->
+    <pluginExecution>
+      <pluginExecutionFilter>
+        <goals>
+          <goal>inject-smap</goal>
+          <goal>inject-test-smap</goal>
+        </goals>
+      </pluginExecutionFilter>
+      <action>
+        <ignore/>
+      </action>
+    </pluginExecution>
+  </pluginExecutions>
+</lifecycleMappingMetadata>

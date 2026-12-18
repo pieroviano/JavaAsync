@@ -69,7 +69,7 @@ public final class JavaAsyncCompiler {
                 .map(f -> new JavacAttribution.Unit(f.unit, f.outputPath(), f.methods))
                 .toList();
         JavacAttribution.Result attribution = fileManager == null
-                ? JavacAttribution.attribute(units, options.classPath())
+                ? JavacAttribution.attribute(units, options.classPath(), options.sourcePath())
                 : JavacAttribution.attribute(units, fileManager);
         for (Diagnostic d : attribution.errors()) {
             files.stream().filter(f -> f.unit.source().name().equals(d.source())).findFirst()

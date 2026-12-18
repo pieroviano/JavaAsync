@@ -80,9 +80,17 @@ public final class JavacAttribution {
     }
 
     public static Result attribute(List<Unit> units, List<Path> classPath) {
+        return attribute(units, classPath, List.of());
+    }
+
+    /** Like {@link #attribute(List, List)}; types missing from the class path are also looked up in the source path. */
+    public static Result attribute(List<Unit> units, List<Path> classPath, List<Path> sourcePath) {
         JavaCompiler javac = systemCompiler();
         DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
         try (StandardJavaFileManager files = newFileManager(javac, classPath, collector)) {
+            if (!sourcePath.isEmpty()) {
+                files.setLocationFromPaths(StandardLocation.SOURCE_PATH, sourcePath);
+            }
             return attribute(units, files, collector);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -171,6 +179,11 @@ public final class JavacAttribution {
                                            Map<URI, Unit> unitsBySource, Map<Unit, OffsetMap> maps) {
         String message = "javac: " + d.getMessage(Locale.ROOT);
         Unit u = d.getSource() == null ? null : unitsBySource.get(d.getSource().toUri());
+        if (u == null && d.getSource() != null && d.getLineNumber() > 0) {
+            // A file of the source path that javac read for a type the sources use.
+            return Diagnostic.error(DiagnosticCode.JAVA, d.getSource().getName(), (int) d.getLineNumber(),
+                    (int) Math.max(1, d.getColumnNumber()), message);
+        }
         if (u == null || d.getPosition() == javax.tools.Diagnostic.NOPOS) {
             String name = u != null ? u.parsed().source().name() : "javac";
             return Diagnostic.error(DiagnosticCode.JAVA, name, 1, 1, message);

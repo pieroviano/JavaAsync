@@ -120,7 +120,7 @@ options that were considered for later versions.
 
 ## 8. Java versions
 
-- The transpiler runs on Java 17 or later.
+- The transpiler runs on Java 25 or later.
 - Input syntax: Java 17, per the grammar baseline.
 - Generated code uses only `CompletableFuture`/`CompletionStage` APIs available
   since Java 8, plus whatever the input itself uses. It needs no JavaAsync
