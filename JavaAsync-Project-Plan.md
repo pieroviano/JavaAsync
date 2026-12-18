@@ -240,37 +240,37 @@ it complicate the initial language design.
 
 ### Phase 0 --- Define the language contract
 
--   [ ] Finalize the syntax for `async` methods.
--   [ ] Define allowed return types.
--   [ ] Define exactly which future-like types can be awaited.
--   [ ] Specify exception propagation.
--   [ ] Specify execution and continuation behavior.
--   [ ] Decide the minimum supported Java version.
--   [ ] Document unsupported constructs for the first release.
+-   [x] Finalize the syntax for `async` methods.
+-   [x] Define allowed return types.
+-   [x] Define exactly which future-like types can be awaited.
+-   [x] Specify exception propagation.
+-   [x] Specify execution and continuation behavior.
+-   [x] Decide the minimum supported Java version.
+-   [x] Document unsupported constructs for the first release.
 
 **Deliverable:** a short language specification and representative
 examples.
 
 ### Phase 1 --- Repository and toolchain
 
--   [ ] Create the project and build structure.
--   [ ] Add the ANTLR toolchain.
--   [ ] Select and document the Java grammar baseline.
--   [ ] Add a command-line entry point.
--   [ ] Implement input-file and output-directory handling.
--   [ ] Add a test harness that runs `javac` on generated output.
+-   [x] Create the project and build structure.
+-   [x] Add the ANTLR toolchain.
+-   [x] Select and document the Java grammar baseline.
+-   [x] Add a command-line entry point.
+-   [x] Implement input-file and output-directory handling.
+-   [x] Add a test harness that runs `javac` on generated output.
 
 **Deliverable:** a working transpiler skeleton that can parse and emit
 an unchanged or minimally transformed Java compilation unit.
 
 ### Phase 2 --- Minimal parser and semantic checks
 
--   [ ] Parse `async` method declarations.
--   [ ] Parse `await` expressions.
+-   [x] Parse `async` method declarations.
+-   [x] Parse `await` expressions.
 -   [ ] Build the initial AST.
--   [ ] Validate that `await` is inside an `async` method.
--   [ ] Validate supported `CompletableFuture<T>` return types.
--   [ ] Produce source-positioned diagnostics.
+-   [x] Validate that `await` is inside an `async` method.
+-   [x] Validate supported `CompletableFuture<T>` return types.
+-   [x] Produce source-positioned diagnostics.
 
 **Deliverable:** valid syntax is recognized; invalid initial constructs
 are rejected clearly.
