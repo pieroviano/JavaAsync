@@ -92,6 +92,16 @@ public abstract class JavaAsyncParserBase extends Parser {
     /** Whether the member declaration enclosing {@code ctx} (e.g. a method) carries the {@code async} modifier. */
     public static boolean isAsyncMember(RuleContext ctx) {
         for (RuleContext c = ctx; c != null; c = c.parent) {
+            if (c instanceof JavaAsyncParser.InterfaceMethodDeclarationContext
+                    && hasAsyncInterfaceMethodModifier(
+                            ((JavaAsyncParser.InterfaceMethodDeclarationContext) c).interfaceMethodModifier())) {
+                return true;
+            }
+            if (c instanceof JavaAsyncParser.GenericInterfaceMethodDeclarationContext
+                    && hasAsyncInterfaceMethodModifier(
+                            ((JavaAsyncParser.GenericInterfaceMethodDeclarationContext) c).interfaceMethodModifier())) {
+                return true;
+            }
             if (c instanceof JavaAsyncParser.ClassBodyDeclarationContext) {
                 return hasAsyncModifier(((JavaAsyncParser.ClassBodyDeclarationContext) c).modifier());
             }
@@ -108,6 +118,15 @@ public abstract class JavaAsyncParserBase extends Parser {
     public static boolean hasAsyncModifier(List<JavaAsyncParser.ModifierContext> modifiers) {
         for (JavaAsyncParser.ModifierContext m : modifiers) {
             if (m.classOrInterfaceModifier() != null && m.classOrInterfaceModifier().ASYNC() != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean hasAsyncInterfaceMethodModifier(List<JavaAsyncParser.InterfaceMethodModifierContext> modifiers) {
+        for (JavaAsyncParser.InterfaceMethodModifierContext m : modifiers) {
+            if (m.ASYNC() != null) {
                 return true;
             }
         }

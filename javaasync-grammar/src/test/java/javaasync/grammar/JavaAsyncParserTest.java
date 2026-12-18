@@ -142,13 +142,17 @@ class JavaAsyncParserTest {
     void parsesAsyncMethodsInInterfacesEnumsRecordsAndGenerics() {
         Parsing p = Parsing.parseClean("""
                 import java.util.concurrent.CompletableFuture;
-                interface I { async default CompletableFuture<Void> m() { await f(); } }
+                interface I {
+                    async default CompletableFuture<Void> m() { await f(); }
+                    default async CompletableFuture<Void> n() { await f(); }
+                    static async <T> CompletableFuture<T> o() { return await f(); }
+                }
                 enum E { A; async CompletableFuture<Void> m() { await f(); } }
                 record R(int x) { async CompletableFuture<Void> m() { await f(); } }
                 class G { public static async <T> CompletableFuture<T> m(T t) { return await f(t); } }
                 """);
 
-        assertEquals(4, p.find(AwaitExpressionContext.class).size());
+        assertEquals(6, p.find(AwaitExpressionContext.class).size());
     }
 
     @Test

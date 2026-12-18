@@ -242,6 +242,7 @@ interfaceMethodModifier
     | DEFAULT
     | STATIC
     | STRICTFP
+    | ASYNC // JavaAsync: allows 'default async', since DEFAULT is only accepted here
     ;
 
 genericInterfaceMethodDeclaration

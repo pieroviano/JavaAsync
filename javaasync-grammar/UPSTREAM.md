@@ -19,6 +19,7 @@ Every change in the `.g4` files is marked with a `JavaAsync:` comment.
 - Grammars renamed to `JavaAsyncLexer` / `JavaAsyncParser`; parser superclass renamed to `JavaAsyncParserBase`.
 - Lexer: tokens `ASYNC` (`async`) and `AWAIT` (`await`).
 - `classOrInterfaceModifier`: `ASYNC`. Semantic analysis rejects it on anything but a method.
+- `interfaceMethodModifier`: `ASYNC`, so that it may follow `default`.
 - `identifier`: `ASYNC` always; `AWAIT` only outside an async method body (predicate `isAwaitIdentifier()`).
 - `expression`: `AWAIT expression` (`#AwaitExpression`) at unary-operator precedence, only inside an async
   method body (predicate `isAwaitKeyword()`).

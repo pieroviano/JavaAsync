@@ -1,6 +1,7 @@
 package javaasync.compiler.analysis;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,7 +77,8 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     }
 
     private void checkMember(ParserRuleContext member, List<ModifierContext> modifiers) {
-        List<Token> asyncTokens = new ArrayList<>();
+        // Sorted by position: interface methods also take 'async' after 'default' (interfaceMethodModifier).
+        List<Token> asyncTokens = new ArrayList<>(interfaceMethodAsyncTokens(member));
         Token synchronizedToken = null;
         for (ModifierContext m : modifiers) {
             if (m.classOrInterfaceModifier() != null && m.classOrInterfaceModifier().ASYNC() != null) {
@@ -86,6 +88,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
                 synchronizedToken = m.SYNCHRONIZED().getSymbol();
             }
         }
+        asyncTokens.sort(Comparator.comparingInt(Token::getTokenIndex));
         MethodParts method = methodParts(member);
         if (asyncTokens.isEmpty() || method == null) {
             return; // non-methods are reported by enterClassOrInterfaceModifier
@@ -155,6 +158,21 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
                 return;
             }
         }
+    }
+
+    private static List<Token> interfaceMethodAsyncTokens(ParserRuleContext member) {
+        if (!(member instanceof InterfaceBodyDeclarationContext i) || i.interfaceMemberDeclaration() == null) {
+            return List.of();
+        }
+        JavaAsyncParser.InterfaceMemberDeclarationContext m = i.interfaceMemberDeclaration();
+        List<JavaAsyncParser.InterfaceMethodModifierContext> modifiers = m.interfaceMethodDeclaration() != null
+                ? m.interfaceMethodDeclaration().interfaceMethodModifier()
+                : m.genericInterfaceMethodDeclaration() != null
+                        ? m.genericInterfaceMethodDeclaration().interfaceMethodModifier() : List.of();
+        return modifiers.stream()
+                .filter(mod -> mod.ASYNC() != null)
+                .map(mod -> mod.ASYNC().getSymbol())
+                .toList();
     }
 
     /** The declaration that a modifier belongs to. */

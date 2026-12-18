@@ -99,6 +99,24 @@ class JavaAsyncCompilerTest {
     }
 
     @Test
+    void interfaceAsyncMethodsAcceptAsyncBeforeOrAfterDefault() {
+        assertEquals(List.of("JA9001 3:43", "JA9001 4:43", "JA9001 5:42"), diagnostics("""
+                import java.util.concurrent.CompletableFuture;
+                interface I {
+                    async default CompletableFuture<Void> a() { await f(); }
+                    default async CompletableFuture<Void> b() { await f(); }
+                    static async CompletableFuture<Void> c() { await f(); }
+                }
+                """));
+        assertEquals(List.of("JA1002 3:19"), diagnostics("""
+                import java.util.concurrent.CompletableFuture;
+                interface I {
+                    async default async CompletableFuture<Void> a() { await f(); }
+                }
+                """));
+    }
+
+    @Test
     void asyncIsOnlyAllowedOnMethods() {
         assertEquals(List.of("JA1001 1:1", "JA1001 3:5", "JA1001 4:5", "JA1001 6:9"), diagnostics("""
                 async class Example {
