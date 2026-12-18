@@ -682,6 +682,166 @@ class EquivalenceTest {
                 await v(1);
                 throw new UnsupportedOperationException("nope");
                 """);
+        // Found by review: jumps out of copied code, captures, unreachable code, types, constants.
+        scenario("returnInCopiedTryFinallyIsOverridden", """
+                await v(1);
+                try {
+                    return t("a");
+                } finally {
+                    if (field != null) return "b";
+                }
+                """);
+        scenario("copiedFinallyThrowsAfterReturn", """
+                await v(1);
+                try {
+                    try {
+                        return "a";
+                    } finally {
+                        if (field != null) throw new IllegalStateException("fin");
+                    }
+                } catch (IllegalStateException e) {
+                    return "caught";
+                }
+                """);
+        scenario("copiedResourceCloseFailsOnReturn", """
+                await v(1);
+                try (Res r = badRes("a")) {
+                    return "body";
+                }
+                """);
+        scenario("calleeWithFinally", """
+                await v(1);
+                try {
+                    return "x";
+                } finally {
+                    t("fin");
+                }
+                """);
+        scenario("callerRunsAfterCalleeFinally", """
+                return await calleeWithFinally() + t("after");
+                """);
+        scenario("breakThroughCopiedFinallyThatThrows", """
+                out: {
+                    try {
+                        await v(1);
+                        try {
+                            if (field != null) break out;
+                        } finally {
+                            if (field != null) throw new IllegalStateException("fin");
+                        }
+                    } catch (IllegalStateException e) {
+                        return "caught";
+                    }
+                }
+                return "after";
+                """);
+        scenario("returnThroughCopiedFinallyThatThrowsInLoweredTry", """
+                try {
+                    await v(1);
+                    try {
+                        if (field != null) return "r";
+                    } finally {
+                        if (field != null) throw new IllegalStateException("fin");
+                    }
+                } catch (IllegalStateException e) {
+                    return "caught";
+                } finally {
+                    t("outer fin");
+                }
+                return "after";
+                """);
+        scenario("captureOfBindingAssignedInSameStatement", """
+                await v(1);
+                Object o = field;
+                Supplier<String> s = null;
+                if (o instanceof String str) {
+                    s = () -> str;
+                }
+                return s.get();
+                """);
+        scenario("captureOfBindingInLoweredLoop", """
+                List<Supplier<String>> l = new ArrayList<>();
+                for (Object o : List.<Object>of("a", 1, "b")) {
+                    await v(o);
+                    if (o instanceof String s) l.add(() -> s);
+                }
+                return l.stream().map(Supplier::get).collect(Collectors.joining());
+                """);
+        scenario("captureOfLocalAssignedInSameStatement", """
+                await v(1);
+                String x;
+                Supplier<String> s = null;
+                Supplier<String> t = null;
+                if (field != null) {
+                    x = "set";
+                    s = () -> x;
+                    t = new Supplier<String>() {
+                        @Override
+                        public String get() {
+                            return x + "!";
+                        }
+                    };
+                }
+                return s.get() + t.get();
+                """);
+        scenario("captureInLoweredCondition", """
+                Object o = field;
+                if (o instanceof String s && List.of("f0").stream().anyMatch(e -> e.equals(s)) && await v(true)) {
+                    return "yes";
+                }
+                return "no";
+                """);
+        scenario("copiedIfElseThatReturns", """
+                await v(1);
+                if (field == null) return "a"; else return "b";
+                """);
+        scenario("voidCopiedIfElseThatReturns", """
+                await v(1);
+                if (field == null) {
+                    t("a");
+                    return;
+                } else return;
+                """);
+        scenario("copiedIfElseThatJumps", """
+                String s = "";
+                for (int i = 0; i < 3; i++) {
+                    s += await v(i);
+                    if (i == 1) break; else continue;
+                }
+                return s;
+                """);
+        scenario("elseIfBranchesThatReturn", """
+                if (await v(false)) {
+                    t("x");
+                } else if (field == null) return "a"; else return "b";
+                return "c";
+                """);
+        scenario("iterateWildcardCapturedIterable", """
+                List<? extends List<String>> ll = List.of(List.of("p", "q"));
+                String s = "";
+                for (String x : ll.get(0)) s += await v(x);
+                return s;
+                """);
+        scenario("constantExpressionsAndLocalConstants", """
+                final int K = 10;
+                final String C = "c";
+                byte[] bs = {1 + 1, (byte) (int) await v(3)};
+                byte b = K;
+                String s = await v("c");
+                switch (s) {
+                    case C: s += K;
+                }
+                {
+                    int K2 = 5;
+                    s += K2;
+                }
+                return Arrays.toString(bs) + b + s;
+                """);
+        scenario("fBoundedWildcardCapture", """
+                Enum<?> e = Color.RED;
+                String n = e.getDeclaringClass().getSimpleName();
+                return await v(n) + e.name();
+                """);
         scenario("catchThrowable", """
                 try {
                     await fail("x");

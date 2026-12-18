@@ -41,9 +41,12 @@ import javaasync.compiler.parse.ParsedUnit;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.IntersectionType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.TypeVariable;
 import javax.lang.model.type.UnionType;
 import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.Types;
@@ -169,6 +172,7 @@ public final class JavacAttribution {
         private final Map<Long, Optional<String>> expressionTypes = new HashMap<>();
         private final Set<Long> typeNames = new HashSet<>();
         private final Map<Long, Optional<String>> iterableElementTypes = new HashMap<>();
+        private final Set<Long> constantNames = new HashSet<>();
 
         Collector(JavacTask task, CompilationUnitTree cu, Unit unit, OffsetMap map, String derived) {
             this.trees = Trees.instance(task);
@@ -187,7 +191,7 @@ public final class JavacAttribution {
             inAsync.push(false);
             scan(cu, null);
             return new SemanticModel(awaitTypes, declarations, references, expressionTypes, typeNames,
-                    iterableElementTypes);
+                    iterableElementTypes, constantNames);
         }
 
         private boolean active() {
@@ -253,14 +257,22 @@ public final class JavacAttribution {
                 } else if (isTypeOrPackage(element)) {
                     typeNames.add(range(identifier));
                 }
+                if (isConstant(element)) {
+                    constantNames.add(range(identifier));
+                }
             }
             return super.visitIdentifier(identifier, unused);
         }
 
         @Override
         public Void visitMemberSelect(MemberSelectTree select, Void unused) {
-            if (active() && isTypeOrPackage(trees.getElement(getCurrentPath()))) {
-                typeNames.add(range(select));
+            if (active()) {
+                Element element = trees.getElement(getCurrentPath());
+                if (isTypeOrPackage(element)) {
+                    typeNames.add(range(select));
+                } else if (isConstant(element)) {
+                    constantNames.add(range(select));
+                }
             }
             return super.visitMemberSelect(select, unused);
         }
@@ -280,7 +292,7 @@ public final class JavacAttribution {
         public Void visitEnhancedForLoop(EnhancedForLoopTree loop, Void unused) {
             if (active()) {
                 TypeMirror type = trees.getTypeMirror(new TreePath(getCurrentPath(), loop.getExpression()));
-                if (type != null && type.getKind() == TypeKind.DECLARED) {
+                if (type != null && type.getKind() != TypeKind.ARRAY && type.getKind() != TypeKind.ERROR) {
                     iterableElementTypes.put(range(loop.getExpression()), iterableElement(type));
                 }
             }
@@ -294,7 +306,7 @@ public final class JavacAttribution {
             }
             int id = existing != null ? existing.id() : variables.size();
             SemanticModel.Variable v = new SemanticModel.Variable(id, element.getSimpleName().toString(),
-                    printVariableType(element.asType()), element.getKind(), declarationOffset);
+                    printVariableType(element.asType()), element.getKind(), declarationOffset, isConstant(element));
             variables.put(element, v);
             return v;
         }
@@ -331,9 +343,19 @@ public final class JavacAttribution {
                     }
                     return TypePrinter.print(arg);
                 }
-                pending.addAll(types.directSupertypes(t));
+                if (t instanceof TypeVariable v) {
+                    pending.add(v.getUpperBound());
+                } else if (t instanceof IntersectionType i) {
+                    pending.addAll(i.getBounds());
+                } else {
+                    pending.addAll(types.directSupertypes(t));
+                }
             }
             return Optional.empty();
+        }
+
+        private static boolean isConstant(Element element) {
+            return element instanceof VariableElement v && v.getConstantValue() != null;
         }
 
         private static boolean isTypeOrPackage(Element element) {

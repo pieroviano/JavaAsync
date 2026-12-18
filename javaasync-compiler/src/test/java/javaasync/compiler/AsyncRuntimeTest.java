@@ -315,6 +315,14 @@ class AsyncRuntimeTest {
                     return sum;
                 }
 
+                public async <T extends Iterable<String>> CompletableFuture<String> concat(T items) {
+                    String s = "";
+                    for (String x : items) {
+                        s += await CompletableFuture.completedFuture(x);
+                    }
+                    return s;
+                }
+
                 public async <T> CompletableFuture<List<T>> all(List<CompletableFuture<? extends T>> futures) {
                     List<T> results = new ArrayList<>();
                     for (CompletableFuture<? extends T> f : futures) {
@@ -350,5 +358,6 @@ class AsyncRuntimeTest {
         CompletableFuture<?> result = (CompletableFuture<?>) call(loops, "all",
                 List.of(CompletableFuture.completedFuture("a"), CompletableFuture.supplyAsync(() -> "b")));
         assertEquals(List.of("a", "b"), result.get(5, TimeUnit.SECONDS));
+        assertEquals("xy", ((CompletableFuture<?>) call(loops, "concat", List.of("x", "y"))).get(5, TimeUnit.SECONDS));
     }
 }

@@ -15,8 +15,12 @@ import org.antlr.v4.runtime.Token;
  */
 public final class SemanticModel {
 
-    /** A parameter or local variable (including catch parameters, resources and pattern bindings). */
-    public record Variable(int id, String name, Optional<String> type, ElementKind kind, int declarationOffset) {
+    /**
+     * A parameter or local variable (including catch parameters, resources and pattern bindings); {@code constant}
+     * for a constant variable (JLS 4.12.4).
+     */
+    public record Variable(int id, String name, Optional<String> type, ElementKind kind, int declarationOffset,
+                           boolean constant) {
     }
 
     private final Map<Integer, Optional<String>> awaitTypes;
@@ -25,16 +29,18 @@ public final class SemanticModel {
     private final Map<Long, Optional<String>> expressionTypes;
     private final Set<Long> typeNames;
     private final Map<Long, Optional<String>> iterableElementTypes;
+    private final Set<Long> constantNames;
 
     SemanticModel(Map<Integer, Optional<String>> awaitTypes, Map<Integer, Variable> declarations,
                   Map<Integer, Variable> references, Map<Long, Optional<String>> expressionTypes, Set<Long> typeNames,
-                  Map<Long, Optional<String>> iterableElementTypes) {
+                  Map<Long, Optional<String>> iterableElementTypes, Set<Long> constantNames) {
         this.awaitTypes = awaitTypes;
         this.declarations = declarations;
         this.references = references;
         this.expressionTypes = expressionTypes;
         this.typeNames = typeNames;
         this.iterableElementTypes = iterableElementTypes;
+        this.constantNames = constantNames;
     }
 
     static long range(int start, int end) {
@@ -82,6 +88,11 @@ public final class SemanticModel {
     /** Whether the expression names a type or package rather than a value. */
     public boolean isTypeName(ParserRuleContext expression) {
         return typeNames.contains(range(expression));
+    }
+
+    /** Whether the expression is a simple or qualified name of a constant variable, such as a static final field. */
+    public boolean isConstantName(ParserRuleContext expression) {
+        return constantNames.contains(range(expression));
     }
 
     /** For the expression of an enhanced for over an {@code Iterable<E>}: {@code E}. Null for arrays. */

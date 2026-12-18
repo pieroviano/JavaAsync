@@ -201,9 +201,11 @@ Temporary restrictions, each reported rather than miscompiled:
 | Variables and values kept across `await` need a type that can be written in source (not an anonymous class or an intersection type) | JA9005 |
 | A variable of a record pattern or a `switch` pattern is used only in the statement or expression part that declares it, without `await` in between | JA9006 |
 
-A local constant variable (`final int K = 1;`) in a block that contains `await`
-becomes a field and is no longer a constant expression, so it cannot be used as a
-`case` label there.
+A local constant variable (`final int K = 1;`) stays a constant: it is declared
+before the frame, renamed if its name is used again, and can be used as a `case`
+label or in a narrowing assignment (`byte b = K;`). Jumps out of copied code that
+must first run that code's `finally` blocks, resource closes or monitor exits wait
+for them, as in Java.
 
 ## Diagnostic codes
 
