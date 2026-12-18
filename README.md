@@ -59,12 +59,13 @@ This produces the self-contained command-line jar
 ## Usage
 
 ```shell
-java -jar javaasync-compiler-<version>-cli.jar -d <output-dir> [-cp <class-path>] [-encoding <charset>]
+java -jar javaasync-compiler-<version>-cli.jar -d <output-dir> [-cp <class-path>] [-sourcepath <path>] [-encoding <charset>]
     [--source-map] [--diagnostics=json] <file-or-directory>...
 ```
 
 - All inputs are compiled together, so they can refer to each other. `-cp` lists
   the compiled classes and jars that they use.
+- `-sourcepath` lists roots of `.java` sources that the files use and that are not compiled yet.
 - Directories are searched for `*.jasync` files. Each file becomes
   `<output-dir>/<package path>/<name>.java`.
 - Diagnostics go to standard error, formatted like `javac`'s: a
@@ -87,6 +88,12 @@ Compile the output like any other Java source, for example:
 java -jar javaasync-compiler-<version>-cli.jar -d build/generated src/main/jasync
 javac -d build/classes $(find build/generated -name '*.java')
 ```
+
+### Maven
+
+The `javaasync-maven-plugin` translates `src/main/jasync` and `src/test/jasync` as part of the build, so that
+`.java` and `.jasync` files can use each other, and keeps the `.jasync` line numbers for debuggers.
+See [docs/build-integration.md](docs/build-integration.md).
 
 ### Reading and debugging generated code
 
@@ -132,6 +139,8 @@ JavaAsync/
 ├── pom.xml                  parent build (Java 25, ANTLR 4.13.2, JUnit 6)
 ├── javaasync-grammar/       ANTLR grammar (fork of grammars-v4 Java, see UPSTREAM.md) and generated parser
 ├── javaasync-compiler/      analysis, code generation, CLI (javaasync.compiler.cli.Main)
+├── javaasync-smap/          writes the debug information (JSR-45 SMAP) into class files
+├── javaasync-maven-plugin/  Maven goals generate, generate-test, inject-smap, inject-test-smap
 ├── examples/                sample .jasync sources, checked by the tests
 └── docs/                    language-spec.md (the language contract), interop.md (JDK APIs, threads,
                              cancellation), plans/ (project plan)

@@ -336,26 +336,62 @@ Done when: the API is covered by unit tests, and the existing 139 tests still pa
 
 ### Phase 2 --- Build integration (Maven)
 
--   [ ] `javaasync-maven-plugin`, goal `generate` (phase `generate-sources`):
+-   [x] `javaasync-maven-plugin`, goal `generate` (phase `generate-sources`):
     -   reads `src/main/jasync` (configurable) and `src/test/jasync` for goal `generate-test`;
     -   writes to `target/generated-sources/javaasync`;
     -   adds that folder as a compile source root;
     -   classpath = the project's compile classpath;
     -   regenerates only when a source is newer than its output or the classpath changed.
--   [ ] m2e lifecycle mapping metadata (`runOnIncremental=true`, `runOnConfiguration=true`)
+
+    Done as follows (`javaasync-maven-plugin`, `Generator`, `GenerateMojo`, `GenerateTestMojo`):
+    -   Class path: the compile class path (test class path for `generate-test`). Not in the plan, but
+        needed: the project's own `.java` sources are put on javac's source path (`useSourcePath`, default true),
+        because a `.jasync` file that uses a class of the same module sees no compiled class at
+        `generate-sources`. This needed a new `CompilerOptions.sourcePath` and a `-sourcepath` option of the
+        CLI (`javaasync-compiler`). Errors in a `.java` file that javac reads this way are reported at that file.
+    -   Incremental: not "newer than the output" per file, because all files are translated together (they may
+        refer to each other). One SHA-256 fingerprint of the `.jasync` files (size, time), the class path entries,
+        the `.java` files of the source path, the plugin version and the encoding is kept in
+        `target/javaasync/generate.properties`; the run is skipped when it is unchanged and all outputs exist. The
+        project's own class output is left out of the fingerprint (it changes with every compile). Outputs with
+        the same content are not rewritten, and outputs of deleted sources are removed.
+    -   Extra files next to each generated `Name.java`: `Name.java.jasyncmap` and `Name.java.smap`, the input of
+        `inject-smap`.
+    -   Extra goals, from the S2 decision (plan A): `inject-smap` (`process-classes`) and `inject-test-smap`
+        (`process-test-classes`), using the new module `javaasync-smap` (ASM `SourceDebugExtension` injector; ASM
+        is a dependency of the plugin only). They are idempotent: a class that has the same SMAP is not rewritten.
+    -   Build detail: `maven-plugin-plugin` 3.15.1 reads the class files of the dependencies with its own ASM,
+        which does not know the Java 25 class files; the plugin build overrides its `asm` dependency.
+-   [x] m2e lifecycle mapping metadata (`runOnIncremental=true`, `runOnConfiguration=true`)
     and Plexus BuildContext change notification, so that jdt.ls runs the goal on Maven
     project import and on incremental builds (per S1).
--   [ ] Write the resolved classpath to `target/javaasync/classpath.txt` for the language
+    -   `generate` and `generate-test` run on import and incremental builds; `inject-*smap` are `ignore`d (the
+        language server injects there, phase 5). Errors become markers through `BuildContext.addMessage`, and the output
+        folder is refreshed with `BuildContext.refresh`.
+    -   Not tested in VS Code in this phase: only the metadata format of S1 was reused. The first real import of
+        this plugin by jdt.ls is for phase 3/5. `plexus-build-api` 0.0.7 (the `org.sonatype` one that m2e
+        supports) with `plexus-utils` 3.5.1: Maven 3.9 does not export `plexus-utils` to plugins.
+-   [x] Write the resolved classpath to `target/javaasync/classpath.txt` for the language
     server, if S3 fails.
     -   Not needed: S3 succeeded, the extension gets the classpath from `java.project.getClasspaths`.
--   [ ] Integration tests with `maven-invoker-plugin`:
+-   [x] Integration tests with `maven-invoker-plugin`:
     -   a mixed project where a `.java` caller uses a `.jasync` async method;
     -   `mvn test` passes;
     -   generated code compiles with `-Werror`.
--   [ ] Document the usage in README and in `docs/build-integration.md`.
+
+    Done as follows (`javaasync-maven-plugin/src/it`): `mixed` (main and test `.jasync`, a `.java` caller, a `.jasync`
+    file that uses a `.java` class of the module, `-Xlint:all -Werror`, release 17, built twice; the second build
+    must find everything up to date; its JUnit tests read the `SourceDebugExtension` of the main and test classes)
+    and `broken` (the build fails with the error at file and line). The ITs install the plugin into
+    `target/local-repo` and read everything else from the normal local repository
+    (`maven.repo.local.tail`).
+-   [x] Document the usage in README and in `docs/build-integration.md`.
 
 Done when: `mvn verify` builds a mixed project from a clean checkout, and VS Code with
 only redhat.java (no JavaAsync extension yet) imports it with zero errors in the `.java` files.
+
+-   The first half is met (the `mixed` IT, from the clone in `target/it`). The second half, importing in VS Code,
+    was not run in this phase.
 
 ### Phase 3 --- VS Code extension: minimum viable integration
 
