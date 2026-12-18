@@ -3,6 +3,8 @@ package javaasync.compiler;
 /** Stable identifiers for diagnostics, so tests and users can refer to them. See docs/language-spec.md. */
 public enum DiagnosticCode {
     SYNTAX("JA0001"),
+    /** An error reported by javac while attributing the source. */
+    JAVA("JA0002"),
 
     ASYNC_NOT_ON_METHOD("JA1001"),
     ASYNC_REPEATED("JA1002"),
@@ -14,8 +16,14 @@ public enum DiagnosticCode {
     RETURN_WITHOUT_VALUE("JA1008"),
     AWAIT_IN_LAMBDA("JA1009"),
     AWAIT_IN_SYNCHRONIZED("JA1010"),
+    RESERVED_IDENTIFIER("JA1011"),
 
-    NOT_IMPLEMENTED("JA9001");
+    // JA9xxx: restrictions of the current implementation, to be lifted by later phases.
+    AWAIT_IN_NESTED_STATEMENT("JA9001"),
+    AWAIT_MULTIPLE_IN_STATEMENT("JA9002"),
+    AWAIT_NOT_EVALUATED_FIRST("JA9003"),
+    LOCAL_TYPE_IN_ASYNC("JA9004"),
+    TYPE_NOT_DENOTABLE("JA9005");
 
     private final String id;
 

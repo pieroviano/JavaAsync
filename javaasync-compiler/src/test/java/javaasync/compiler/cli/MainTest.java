@@ -86,11 +86,31 @@ class MainTest {
     }
 
     @Test
+    void classPathIsUsedToResolveTypes() throws IOException {
+        Path file = write("Uses.jasync", """
+                import java.util.concurrent.CompletableFuture;
+                class Uses {
+                    async CompletableFuture<Integer> m() {
+                        return await CompletableFuture.completedFuture(javaasync.compiler.cli.Main.EXIT_OK);
+                    }
+                }
+                """);
+        Path outDir = temp.resolve("out");
+
+        assertEquals(Main.EXIT_COMPILE_ERRORS, run("-d", outDir.toString(), file.toString()));
+        assertTrue(stderr().contains("JA0002"), stderr());
+
+        assertEquals(Main.EXIT_OK, run("-d", outDir.toString(), "-cp", "target/classes", file.toString()), stderr());
+        assertTrue(Files.exists(outDir.resolve("Uses.java")));
+    }
+
+    @Test
     void usageErrors() {
         assertEquals(Main.EXIT_USAGE, run());
         assertEquals(Main.EXIT_USAGE, run("x.jasync"));
         assertEquals(Main.EXIT_USAGE, run("-d"));
         assertEquals(Main.EXIT_USAGE, run("-d", "out", "--bogus"));
+        assertEquals(Main.EXIT_USAGE, run("-d", "out", "-cp"));
         assertEquals(Main.EXIT_USAGE, run("-d", "out", temp.resolve("missing.jasync").toString()));
         assertEquals(Main.EXIT_USAGE, run("-d", "out", temp.toString()));
         assertTrue(stderr().contains("no .jasync files found"), stderr());

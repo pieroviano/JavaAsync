@@ -38,9 +38,20 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     public record Result(List<AsyncMethod> methods, List<Diagnostic> diagnostics) {
     }
 
+    /** An async method while its returns and awaits are being collected. */
+    private record Draft(ParserRuleContext declaration, List<Token> asyncModifiers, MethodParts parts,
+                         String resultType, boolean voidResult, List<JavaAsyncParser.StatementContext> returns,
+                         List<JavaAsyncParser.AwaitExpressionContext> awaits) {
+
+        AsyncMethod build() {
+            return new AsyncMethod(declaration, asyncModifiers, parts.name(), parts.parameters(), resultType,
+                    voidResult, parts.body(), returns, awaits);
+        }
+    }
+
     private final ParsedUnit unit;
-    private final List<AsyncMethod> methods = new ArrayList<>();
-    private final Map<MethodBodyContext, AsyncMethod> methodsByBody = new IdentityHashMap<>();
+    private final List<Draft> methods = new ArrayList<>();
+    private final Map<MethodBodyContext, Draft> methodsByBody = new IdentityHashMap<>();
     private final List<Diagnostic> diagnostics = new ArrayList<>();
 
     private AsyncValidator(ParsedUnit unit) {
@@ -50,11 +61,12 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     public static Result validate(ParsedUnit unit) {
         AsyncValidator v = new AsyncValidator(unit);
         new ParseTreeWalker().walk(v, unit.tree());
-        return new Result(List.copyOf(v.methods), List.copyOf(v.diagnostics));
+        return new Result(v.methods.stream().map(Draft::build).toList(), List.copyOf(v.diagnostics));
     }
 
     /** The parts of a method declaration shared by the class and interface forms of the grammar. */
-    private record MethodParts(TypeTypeOrVoidContext returnType, Token name, TerminalNode throwsKeyword,
+    private record MethodParts(TypeTypeOrVoidContext returnType, Token name,
+                               JavaAsyncParser.FormalParametersContext parameters, TerminalNode throwsKeyword,
                                MethodBodyContext body) {
     }
 
@@ -104,6 +116,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             error(DiagnosticCode.ASYNC_WITHOUT_BODY, method.name(),
                     "async method '" + method.name().getText() + "' must have a body");
         }
+        checkReservedIdentifiers(method);
         if (method.throwsKeyword() != null) {
             error(DiagnosticCode.ASYNC_THROWS_CLAUSE, method.throwsKeyword().getSymbol(),
                     "an async method reports exceptions through its returned future and cannot declare 'throws'");
@@ -117,10 +130,22 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             return;
         }
         boolean voidResult = VOID_NAMES.contains(textWithout(result, JavaAsyncParser.AnnotationContext.class));
-        AsyncMethod asyncMethod = new AsyncMethod(member, method.name(), sourceText(result), voidResult,
-                method.body());
-        methods.add(asyncMethod);
-        methodsByBody.put(method.body(), asyncMethod);
+        Draft draft = new Draft(member, asyncTokens, method, sourceText(result), voidResult, new ArrayList<>(),
+                new ArrayList<>());
+        methods.add(draft);
+        methodsByBody.put(method.body(), draft);
+    }
+
+    /** Names starting with '$' would collide with the state machine's names (and are meant for generated code). */
+    private void checkReservedIdentifiers(MethodParts method) {
+        int from = method.parameters().getStart().getTokenIndex();
+        int to = method.body().getStop().getTokenIndex();
+        for (Token t : unit.tokens().get(from, to)) {
+            if (t.getType() == JavaAsyncParser.IDENTIFIER && t.getText().startsWith("$")) {
+                error(DiagnosticCode.RESERVED_IDENTIFIER, t,
+                        "identifiers starting with '$' are reserved for generated code in async methods");
+            }
+        }
     }
 
     @Override
@@ -128,25 +153,27 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         if (ctx.RETURN() == null) {
             return;
         }
-        AsyncMethod method = methodsByBody.get(enclosingMethodBody(ctx));
+        Draft method = methodsByBody.get(enclosingMethodBody(ctx));
         if (method == null) {
             return;
         }
+        method.returns().add(ctx);
         boolean hasValue = !ctx.expression().isEmpty();
         if (method.voidResult() && hasValue) {
             error(DiagnosticCode.RETURN_VALUE_IN_VOID_ASYNC, ctx.RETURN().getSymbol(),
-                    "cannot return a value from async method '" + method.name().getText()
+                    "cannot return a value from async method '" + method.parts().name().getText()
                             + "', whose result type is Void");
         } else if (!method.voidResult() && !hasValue) {
             error(DiagnosticCode.RETURN_WITHOUT_VALUE, ctx.RETURN().getSymbol(),
-                    "async method '" + method.name().getText() + "' must return a value of type "
+                    "async method '" + method.parts().name().getText() + "' must return a value of type "
                             + method.resultType());
         }
     }
 
     @Override
     public void enterAwaitExpression(JavaAsyncParser.AwaitExpressionContext ctx) {
-        for (RuleContext c = ctx.parent; c != null && !(c instanceof MethodBodyContext); c = c.parent) {
+        RuleContext c = ctx.parent;
+        for (; c != null && !(c instanceof MethodBodyContext); c = c.parent) {
             if (c instanceof JavaAsyncParser.LambdaBodyContext) {
                 error(DiagnosticCode.AWAIT_IN_LAMBDA, ctx.AWAIT().getSymbol(),
                         "'await' cannot be used inside a lambda expression (async lambdas are not supported)");
@@ -157,6 +184,10 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
                         "'await' cannot be used inside a synchronized block");
                 return;
             }
+        }
+        Draft method = methodsByBody.get(c);
+        if (method != null) {
+            method.awaits().add(ctx);
         }
     }
 
@@ -188,7 +219,8 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
                     ? m.methodDeclaration()
                     : m.genericMethodDeclaration() != null ? m.genericMethodDeclaration().methodDeclaration() : null;
             return d == null ? null
-                    : new MethodParts(d.typeTypeOrVoid(), d.identifier().getStart(), d.THROWS(), d.methodBody());
+                    : new MethodParts(d.typeTypeOrVoid(), d.identifier().getStart(), d.formalParameters(),
+                            d.THROWS(), d.methodBody());
         }
         if (member instanceof InterfaceBodyDeclarationContext i && i.interfaceMemberDeclaration() != null) {
             JavaAsyncParser.InterfaceMemberDeclarationContext m = i.interfaceMemberDeclaration();
@@ -197,7 +229,8 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
                     : m.genericInterfaceMethodDeclaration() != null
                             ? m.genericInterfaceMethodDeclaration().interfaceCommonBodyDeclaration() : null;
             return d == null ? null
-                    : new MethodParts(d.typeTypeOrVoid(), d.identifier().getStart(), d.THROWS(), d.methodBody());
+                    : new MethodParts(d.typeTypeOrVoid(), d.identifier().getStart(), d.formalParameters(),
+                            d.THROWS(), d.methodBody());
         }
         return null;
     }

@@ -85,24 +85,51 @@ class JavaAsyncCompilerTest {
     }
 
     @Test
-    void validAsyncMethodsAreNotYetTransformed() {
+    void validAsyncMethodsAreTransformedToPlainJava() {
         CompilationResult result = compile(inClass("""
+                static CompletableFuture<String> f() { return CompletableFuture.completedFuture("x"); }
                 async CompletableFuture<String> a() { return await f(); }
                 async java.util.concurrent.CompletableFuture<Void> b() { await f(); return; }
                 static async <T> CompletableFuture<java.util.List<T>> c() { return null; }
                 """));
 
-        assertEquals(List.of(DiagnosticCode.NOT_IMPLEMENTED), result.diagnostics().stream()
-                .map(Diagnostic::code).distinct().toList());
-        assertEquals(3, result.diagnostics().size());
-        assertTrue(result.javaSource().isEmpty());
+        assertEquals(List.of(), result.diagnostics());
+        String java = result.javaSource().orElseThrow();
+        assertFalse(java.contains("async CompletableFuture") || java.contains("async java."), java);
+        assertFalse(java.contains("await f()"), java);
+        JavacHarness.compile(Map.of(result.outputPath(), java));
+    }
+
+    @Test
+    void generatedCodeIsUnaffectedByUserTypesNamedLikeJavaLangTypes() {
+        CompilationResult result = compile(inClass("""
+                static class Runnable { }
+                static class Throwable { }
+                static class IllegalStateException { }
+                static CompletableFuture<String> f() { return CompletableFuture.completedFuture("x"); }
+                async CompletableFuture<String> a() { return await f(); }
+                """));
+
+        assertEquals(List.of(), result.diagnostics());
+        JavacHarness.compile(Map.of(result.outputPath(), result.javaSource().orElseThrow()));
+    }
+
+    @Test
+    void outputIsDeterministic() {
+        String text = inClass("""
+                static CompletableFuture<String> f() { return CompletableFuture.completedFuture("x"); }
+                async CompletableFuture<Integer> a(int n) { String s = await f(); return s.length() + n; }
+                """);
+
+        assertEquals(compile(text).javaSource().orElseThrow(), compile(text).javaSource().orElseThrow());
     }
 
     @Test
     void interfaceAsyncMethodsAcceptAsyncBeforeOrAfterDefault() {
-        assertEquals(List.of("JA9001 3:43", "JA9001 4:43", "JA9001 5:42"), diagnostics("""
+        assertEquals(List.of(), diagnostics("""
                 import java.util.concurrent.CompletableFuture;
                 interface I {
+                    static CompletableFuture<Void> f() { return CompletableFuture.completedFuture(null); }
                     async default CompletableFuture<Void> a() { await f(); }
                     default async CompletableFuture<Void> b() { await f(); }
                     static async CompletableFuture<Void> c() { await f(); }
