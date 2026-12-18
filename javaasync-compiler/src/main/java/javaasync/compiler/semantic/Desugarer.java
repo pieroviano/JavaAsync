@@ -58,7 +58,20 @@ final class Desugarer {
      * replaced by a body that is valid for any result type, so that the rest of the file can be analyzed.
      */
     static OffsetMap desugar(ParsedUnit unit, List<AsyncMethod> methods, Set<AsyncMethod> blanked) {
+        return desugar(unit, methods, blanked, List.of());
+    }
+
+    /**
+     * Like {@link #desugar(ParsedUnit, List, Set)}, and the {@code stubs}, ranges of the original text that are the
+     * bodies of methods, are replaced by a body that is valid for any result type: for an analysis that needs the
+     * declarations of a file but one method only.
+     */
+    static OffsetMap desugar(ParsedUnit unit, List<AsyncMethod> methods, Set<AsyncMethod> blanked,
+                             List<javaasync.compiler.ide.Range> stubs) {
         OffsetMap map = new OffsetMap(unit.source().text());
+        for (javaasync.compiler.ide.Range stub : stubs) {
+            map.replace(stub.start(), stub.end(), "{ throw new java.lang.Error(); }");
+        }
         for (AsyncMethod m : methods) {
             if (blanked.contains(m)) {
                 for (Token t : m.asyncModifiers()) {

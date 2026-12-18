@@ -86,9 +86,16 @@ public final class EditorSession {
      * @param id      what the caller calls the file, e.g. its URI; returned in locations
      * @param methods the async methods that were found, without the nested ones
      * @param blanked the methods of {@code methods} that have errors and are replaced by a stub in the view
+     * @param stubs   bodies of other methods that are replaced by a stub too, to analyze less (they must not overlap
+     *                the async methods)
      */
     public record Unit(String id, ParsedUnit parsed, String outputPath, List<AsyncMethod> methods,
-                       Set<AsyncMethod> blanked) {
+                       Set<AsyncMethod> blanked, List<Range> stubs) {
+
+        public Unit(String id, ParsedUnit parsed, String outputPath, List<AsyncMethod> methods,
+                    Set<AsyncMethod> blanked) {
+            this(id, parsed, outputPath, methods, blanked, List.of());
+        }
     }
 
     private static final Set<ElementKind> LOCALS = Set.of(ElementKind.PARAMETER, ElementKind.LOCAL_VARIABLE,
@@ -156,7 +163,7 @@ public final class EditorSession {
         List<JavaFileObject> sources = new ArrayList<>();
         for (int i = 0; i < units.size(); i++) {
             Unit u = units.get(i);
-            OffsetMap map = Desugarer.desugar(u.parsed(), u.methods(), u.blanked());
+            OffsetMap map = Desugarer.desugar(u.parsed(), u.methods(), u.blanked(), u.stubs());
             View view = new View(u, map, map.apply());
             // A directory per unit: two files may declare the same class, and javac then reports it.
             JavaFileObject file = new Source("u" + i + "/" + u.outputPath(), view.derived);

@@ -58,7 +58,7 @@ public final class Workspace implements AutoCloseable {
 
     /** A document parsed and checked, for as long as its text does not change. */
     private record Prepared(String text, ParsedUnit parsed, List<Diagnostic> diagnostics, List<AsyncMethod> methods,
-                            Set<AsyncMethod> blanked, Throwable failure) {
+                            Set<AsyncMethod> blanked, Throwable failure, List<Range> bodies) {
     }
 
     private record DiskFile(long modified, long size, String text) {
@@ -129,6 +129,19 @@ public final class Workspace implements AutoCloseable {
      * @throws IllegalArgumentException if the workspace has no such document
      */
     public Analysis analyze(String uri) {
+        return analyze(uri, -1);
+    }
+
+    /**
+     * Like {@link #analyze(String)} for the declarations of all documents and the code of one position only: the
+     * bodies of the methods that do not contain {@code focus} are not analyzed. Faster; for questions that the
+     * rest of the code cannot change (completion, signatures). Problems of the stubbed code are missing.
+     */
+    private Analysis analyzeFocused(String uri, int focus) {
+        return analyze(uri, focus);
+    }
+
+    private Analysis analyze(String uri, int focus) {
         synchronized (lock) {
             String key = normalize(uri);
             Map<String, String> texts = allTexts();
@@ -147,7 +160,8 @@ public final class Workspace implements AutoCloseable {
                     continue; // cannot be desugared
                 }
                 EditorSession.Unit unit = new EditorSession.Unit(e.getKey(), p.parsed(), outputPath(p.parsed()),
-                        p.methods(), p.blanked());
+                        p.methods(), focus < 0 ? p.blanked() : blankedExcept(p, e.getKey().equals(key) ? focus : -1),
+                        focus < 0 ? List.of() : stubs(p, e.getKey().equals(key) ? focus : -1));
                 units.add(unit);
                 if (e.getKey().equals(key)) {
                     targetUnit = unit;
@@ -208,8 +222,15 @@ public final class Workspace implements AutoCloseable {
             String head = text.substring(0, start) + EditorSession.CURSOR;
             // Other forms for a dot at the end of a statement that is not finished or not a statement by itself.
             String rest = text.substring(end);
-            for (String tail : new String[] {rest, ";" + rest, "()" + rest, "();" + rest}) {
-                Optional<Completions> result = analyzeWith(key, head + tail).completionsAt(start, word, prefix);
+            int next = 0;
+            while (next < rest.length() && (rest.charAt(next) == ' ' || rest.charAt(next) == '\t')) {
+                next++;
+            }
+            boolean endOfStatement = next >= rest.length() || "\r\n}".indexOf(rest.charAt(next)) >= 0;
+            String[] tails = endOfStatement ? new String[] {";" + rest, "();" + rest, rest, "()" + rest}
+                    : new String[] {rest, "()" + rest, ";" + rest, "();" + rest};
+            for (String tail : tails) {
+                Optional<Completions> result = analyzeWith(key, head + tail, start).completionsAt(start, word, prefix);
                 if (result.isPresent()) {
                     return result;
                 }
@@ -229,7 +250,7 @@ public final class Workspace implements AutoCloseable {
             String key = normalize(uri);
             String text = requireText(key, uri);
             int cursor = Math.max(0, Math.min(offset, text.length()));
-            Optional<Signatures> result = analyzeWith(key, text).signatureAt(cursor);
+            Optional<Signatures> result = analyzeWith(key, text, cursor).signatureAt(cursor);
             if (result.isPresent()) {
                 return result;
             }
@@ -238,7 +259,7 @@ public final class Workspace implements AutoCloseable {
             String rest = text.substring(cursor);
             for (String patch : new String[] {EditorSession.CURSOR + rest, EditorSession.CURSOR + ")" + rest,
                     EditorSession.CURSOR + ");" + rest}) {
-                result = analyzeWith(key, text.substring(0, cursor) + patch).signatureAt(cursor);
+                result = analyzeWith(key, text.substring(0, cursor) + patch, cursor).signatureAt(cursor);
                 if (result.isPresent()) {
                     return result;
                 }
@@ -256,12 +277,12 @@ public final class Workspace implements AutoCloseable {
     }
 
     /** Analyzes a document as if it had this text, without changing the workspace. */
-    private Analysis analyzeWith(String key, String text) {
+    private Analysis analyzeWith(String key, String text, int focus) {
         String previous = open.get(key);
         Prepared preparedBefore = prepared.get(key);
         open.put(key, text);
         try {
-            return analyze(key);
+            return analyzeFocused(key, focus);
         } finally {
             if (previous == null) {
                 open.remove(key);
@@ -474,11 +495,83 @@ public final class Workspace implements AutoCloseable {
                     blanked.add(m);
                 }
             }
-            return new Prepared(text, unit, diagnostics, methods, blanked, null);
+            return new Prepared(text, unit, diagnostics, methods, blanked, null, bodiesOf(unit, found));
         } catch (RuntimeException | StackOverflowError e) {
             // The tree of incomplete code was not what the validator expects: only the syntax errors remain.
-            return new Prepared(text, unit, new ArrayList<>(unit.syntaxErrors()), List.of(), Set.of(), e);
+            return new Prepared(text, unit, new ArrayList<>(unit.syntaxErrors()), List.of(), Set.of(), e, List.of());
         }
+    }
+
+    /** The bodies of all methods and constructors, as ranges of the text (end exclusive). */
+    private static List<Range> bodiesOf(ParsedUnit unit, List<AsyncMethod> asyncMethods) {
+        List<Range> bodies = new ArrayList<>();
+        new org.antlr.v4.runtime.tree.ParseTreeWalker().walk(new javaasync.grammar.JavaAsyncParserBaseListener() {
+            @Override
+            public void enterMethodDeclaration(javaasync.grammar.JavaAsyncParser.MethodDeclarationContext ctx) {
+                if (ctx.methodBody() != null) {
+                    add(ctx.methodBody().block());
+                }
+            }
+
+            @Override
+            public void enterConstructorDeclaration(javaasync.grammar.JavaAsyncParser.ConstructorDeclarationContext ctx) {
+                add(ctx.constructorBody);
+            }
+
+            @Override
+            public void enterInterfaceCommonBodyDeclaration(
+                    javaasync.grammar.JavaAsyncParser.InterfaceCommonBodyDeclarationContext ctx) {
+                if (ctx.methodBody() != null) {
+                    add(ctx.methodBody().block());
+                }
+            }
+
+            private void add(org.antlr.v4.runtime.ParserRuleContext block) {
+                if (block != null && block.getStart() != null && block.getStop() != null
+                        && block.exception == null && block.getStop().getStopIndex() >= block.getStart().getStartIndex()) {
+                    bodies.add(new Range(block.getStart().getStartIndex(), block.getStop().getStopIndex() + 1));
+                }
+            }
+        }, unit.tree());
+        return bodies;
+    }
+
+    /** The async methods that stand in for their body, for a focused analysis: all but the one that contains {@code focus}. */
+    private static Set<AsyncMethod> blankedExcept(Prepared p, int focus) {
+        Set<AsyncMethod> blanked = new HashSet<>(p.blanked());
+        for (AsyncMethod m : p.methods()) {
+            Range body = m.body() == null || m.body().block() == null || m.body().getStart() == null
+                    || m.body().getStop() == null ? null
+                    : new Range(m.body().getStart().getStartIndex(), m.body().getStop().getStopIndex() + 1);
+            if (body == null || !(focus >= body.start() && focus <= body.end())) {
+                blanked.add(m);
+            }
+        }
+        return blanked;
+    }
+
+    /** Bodies to stub: all but the one that contains {@code focus}, and those that async methods are part of. */
+    private static List<Range> stubs(Prepared p, int focus) {
+        List<Range> stubs = new ArrayList<>();
+        bodies:
+        for (Range body : p.bodies()) {
+            if (focus >= body.start() && focus <= body.end()) {
+                continue;
+            }
+            for (AsyncMethod m : p.methods()) {
+                int start = m.declaration().getStart().getStartIndex();
+                int end = m.declaration().getStop() == null ? Integer.MAX_VALUE
+                        : m.declaration().getStop().getStopIndex() + 1;
+                if (start < body.end() && body.start() < end) {
+                    continue bodies; // inside an async method or around one: left alone
+                }
+            }
+            if (stubs.stream().noneMatch(s -> s.start() <= body.start() && body.end() <= s.end())) {
+                stubs.removeIf(s -> body.start() <= s.start() && s.end() <= body.end());
+                stubs.add(body);
+            }
+        }
+        return stubs;
     }
 
     private static boolean hasParseError(ParseTree tree) {
