@@ -18,12 +18,12 @@ Early development. See the [project plan](JavaAsync-Project-Plan.md) and the
 
 | Works today | Not yet |
 |---|---|
-| Async methods with straight-line awaits, transformed into non-blocking state machines | `await` inside `if`, loops, `try` and nested blocks (phases 5–6) |
-| Type checking through `javac`, with errors reported at `.jasync` positions | Several awaits in one statement, or an await after other operands (phase 4) |
+| Async methods transformed into non-blocking state machines: `await` in any expression with Java's evaluation order, in `if`, loops, `switch`, labeled blocks, `try`/`catch`/`finally` and try-with-resources | `await` in switch expressions and `assert`; pattern switches around `await` |
+| Type checking through `javac`, with errors reported at `.jasync` positions | |
 | Awaiting any `CompletionStage`; async methods in classes, interfaces, enums, records; generic and static methods | Async lambdas |
 | Pass-through of files without async methods, byte for byte | |
 
-Unsupported constructs are reported (`JA9001`–`JA9005`), never miscompiled. The
+Unsupported constructs are reported (`JA9001`, `JA9004`–`JA9006`), never miscompiled. The
 generated code for the [first example](examples/milestone1/Example.jasync) is in
 [the golden test file](javaasync-compiler/src/test/resources/golden/examples/milestone1/Example.java).
 

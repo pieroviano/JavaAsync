@@ -292,12 +292,12 @@ Support methods with sequential awaits and simple return statements.
 
 ### Phase 4 --- Local variables and expressions
 
--   [ ] Preserve local variables across suspension points.
--   [ ] Handle assignments before and after `await`.
+-   [x] Preserve local variables across suspension points.
+-   [x] Handle assignments before and after `await`.
 -   [x] Handle multiple awaits in one expression, or reject them
     initially with a clear diagnostic.
--   [ ] Preserve Java evaluation order.
--   [ ] Handle nested expressions and method calls.
+-   [x] Preserve Java evaluation order.
+-   [x] Handle nested expressions and method calls.
 -   [x] Add tests for generic and reference types.
 
 **Deliverable:** common asynchronous application code can be represented
@@ -307,12 +307,12 @@ safely.
 
 Implement control-flow transformation using the state-machine approach.
 
--   [ ] `if` / `else`.
--   [ ] `while`, `do` and `for` loops.
--   [ ] `break` and `continue`.
--   [ ] Early returns.
--   [ ] Nested blocks.
--   [ ] Conditions containing awaited expressions, if included in the
+-   [x] `if` / `else`.
+-   [x] `while`, `do` and `for` loops.
+-   [x] `break` and `continue`.
+-   [x] Early returns.
+-   [x] Nested blocks.
+-   [x] Conditions containing awaited expressions, if included in the
     language specification.
 
 **Deliverable:** asynchronous methods with ordinary structured control
@@ -320,12 +320,12 @@ flow work correctly.
 
 ### Phase 6 --- Exceptions and cleanup
 
--   [ ] Propagate exceptions from awaited futures.
--   [ ] Support `try` / `catch`.
--   [ ] Support `finally`.
--   [ ] Preserve cleanup behavior when an awaited operation fails.
--   [ ] Define behavior for cancellation and exceptional completion.
--   [ ] Test exceptions thrown before and after suspension points.
+-   [x] Propagate exceptions from awaited futures.
+-   [x] Support `try` / `catch`.
+-   [x] Support `finally`.
+-   [x] Preserve cleanup behavior when an awaited operation fails.
+-   [x] Define behavior for cancellation and exceptional completion.
+-   [x] Test exceptions thrown before and after suspension points.
 
 **Deliverable:** exception behavior is predictable and covered by tests.
 

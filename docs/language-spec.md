@@ -1,8 +1,8 @@
-# JavaAsync language specification (draft, v0.2)
+# JavaAsync language specification (draft, v0.3)
 
 This is the contract for the first release. "Enforced" marks rules the
-compiler checks today. Section 11 lists the temporary restrictions of the
-current implementation (straight-line async methods, plan phase 3).
+compiler checks today. Section 11 describes the generated state machine and lists
+the temporary restrictions of the current implementation (plan phases 4–6).
 
 ## 1. Source files
 
@@ -102,8 +102,10 @@ normally without returning; violations are reported as JA0002.
   the body may call methods that throw checked exceptions, and may catch any
   exception type around an `await`, without wrapping.
 - `try`/`catch`/`finally` and try-with-resources keep their Java meaning across
-  `await` (phase 6). `finally` blocks and `close()` calls run once, on whichever
-  thread is executing at that point.
+  `await`. `finally` blocks and `close()` calls run once, on whichever thread is
+  executing at that point; a `return`, `break` or `continue` that leaves a
+  `finally` runs it first, and an exception from `close()` is suppressed by the
+  primary exception (JLS 14.20.3).
 
 ## 7. Cancellation
 
@@ -149,26 +151,55 @@ Diagnostics are mapped back to the `.jasync` source positions. The helper exists
 only in this in-memory view, never in the generated output. All inputs are
 attributed together, with the class path given to the compiler (`-cp`).
 
-## 11. Current implementation: straight-line async methods
+## 11. Current implementation: state machines
 
-Each async method becomes a state machine inside the method itself: a local class
-`$Frame` holds the state number, the parameters, the locals declared directly in
-the body and each await's result; a step lambda runs the body from the current
-state. Each `await` registers a `whenComplete` callback; an `AtomicBoolean`
-decides whether the registering thread continues (the stage was already
-complete) or the callback resumes, so exactly one of them continues. Lambdas keep
-the enclosing `this`, so the user's code is copied unchanged apart from variable
-names. Variables are rewritten by `javac`'s symbol resolution, not by name.
+Each async method becomes a state machine inside the method itself. A local class
+`$Frame` holds the state number, the parameters, the locals of the transformed code
+and temporaries; a step lambda runs
+`$machine: for (;;) try { switch (state) ... } catch (Throwable)` from the current
+state. Lambdas keep the enclosing `this`, so the user's code is copied unchanged
+apart from variable names, which are rewritten by `javac`'s symbol resolution, not
+by name.
+
+- **Statements.** A statement that contains no `await` is copied. One that does is
+  lowered into states: `if`, `while`, `do`, `for`, enhanced `for` (arrays and
+  `Iterable`s), labeled statements, `break`/`continue`, `switch` statements (colon
+  and arrow forms, with fallthrough), blocks, `try`/`catch`/`finally` and
+  try-with-resources. A `return`, `break` or `continue` inside copied code that
+  leaves it becomes a jump.
+- **Expressions (evaluation order).** `await` may appear in any operand. Operands
+  evaluated before an `await` are saved in temporaries typed by `javac`, unless
+  evaluating them later cannot be observed (literals, `this`, type names, lambdas,
+  locals that are never reassigned). The variable of an assignment is located
+  before its right operand is evaluated, and a compound assignment reads its old
+  value first (JLS 15.26). `&&`, `||` and `?:` with an `await` in a conditionally
+  evaluated operand become control flow.
+- **Await.** The operand is evaluated, then a `whenComplete` callback is
+  registered. An `AtomicBoolean` decides whether the registering thread continues
+  (the stage was already complete: the loop runs the next state, in constant stack
+  depth) or the callback resumes, so exactly one of them continues.
+- **Exceptions.** Every state belongs to a region. The catch clause of the step
+  sends an exception to its region's handler: a state that tests the `catch`
+  clauses in order, or the entry of a `finally` with a pending completion (normal,
+  exception, or jump to a target). Without a handler, the result completes
+  exceptionally.
+- **Captures.** A lambda or anonymous class that uses a frame variable reads a copy
+  made where it is created, because one field serves all iterations of a loop.
+- **Pattern variables** of `x instanceof T v` become frame fields like other
+  locals.
 
 Temporary restrictions, each reported rather than miscompiled:
 
 | Restriction | Code |
 |---|---|
-| `await` only in a statement directly in the method body: a local variable declaration, an expression statement, `return` or `throw`; not in `if`, loops, `try`, nested blocks or switch expressions | JA9001 |
-| At most one `await` per statement | JA9002 |
-| `await` is the first thing its statement evaluates: only literals, `this`, type names and the variable of a simple `=` may precede it; not in the right operand of `&&`/`\|\|` or a branch of `?:` | JA9003 |
-| No local class declarations directly in an async body, and no async method inside another async method's body | JA9004 |
-| Hoisted variables and await results need a type that can be written in source (not an anonymous class or an intersection type) | JA9005 |
+| No `await` in a switch expression, an `assert` statement or a `yield`, and no pattern or `null` labels in a `switch` statement that contains `await` | JA9001 |
+| No local class declarations in a block that contains `await`, and no async method inside another async method's body | JA9004 |
+| Variables and values kept across `await` need a type that can be written in source (not an anonymous class or an intersection type) | JA9005 |
+| A variable of a record pattern or a `switch` pattern is used only in the statement or expression part that declares it, without `await` in between | JA9006 |
+
+A local constant variable (`final int K = 1;`) in a block that contains `await`
+becomes a field and is no longer a constant expression, so it cannot be used as a
+`case` label there.
 
 ## Diagnostic codes
 
@@ -177,4 +208,4 @@ Temporary restrictions, each reported rather than miscompiled:
 | JA0001 | Syntax error |
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA1001–JA1011 | Async/await rules, sections 3–4 |
-| JA9001–JA9005 | Restrictions of the current implementation, section 11 |
+| JA9001, JA9004–JA9006 | Restrictions of the current implementation, section 11 (JA9002 and JA9003 are retired) |
