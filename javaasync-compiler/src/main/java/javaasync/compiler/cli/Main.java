@@ -27,7 +27,8 @@ import javaasync.compiler.SourceFile;
 /**
  * Command-line entry point.
  *
- * <pre>javaasync -d &lt;output-dir&gt; [-cp &lt;path&gt;] [-encoding &lt;charset&gt;] &lt;file-or-directory&gt;...</pre>
+ * <pre>javaasync -d &lt;output-dir&gt; [-cp &lt;path&gt;] [-encoding &lt;charset&gt;] [--source-map] [--diagnostics=json]
+ * &lt;file-or-directory&gt;...</pre>
  *
  * Directories are searched recursively for {@code *.jasync} files. Each output file is written to
  * {@code <output-dir>/<package path>/<name>.java}. Nothing is written if any input has errors.
@@ -44,7 +45,8 @@ public final class Main {
     static final String SOURCE_EXTENSION = ".jasync";
 
     private static final String USAGE = """
-            Usage: javaasync -d <output-dir> [-cp <path>] [-encoding <charset>] <file-or-directory>...
+            Usage: javaasync -d <output-dir> [-cp <path>] [-encoding <charset>] [--source-map]
+                            [--diagnostics=json] <file-or-directory>...
 
             Translates JavaAsync sources to standard Java sources.
             Directories are searched recursively for *%s files.
@@ -55,6 +57,11 @@ public final class Main {
                            Classes and jars the sources use, separated by '%s'.
               -encoding <charset>
                            Encoding of the sources (default UTF-8); output is written in the same encoding.
+              --source-map  Also write <name>.java.jasyncmap next to each generated file: a JSON map from the
+                           generated lines to the lines of the source.
+              --diagnostics=json
+                           Print the diagnostics as one JSON document on standard output instead of text on
+                           standard error. --diagnostics=text is the default.
               --version    Show the version.
               -h, --help   Show this help.
 
@@ -74,6 +81,8 @@ public final class Main {
         List<Path> classPath = new ArrayList<>();
         List<Path> inputs = new ArrayList<>();
         Charset encoding = StandardCharsets.UTF_8;
+        boolean sourceMaps = false;
+        boolean jsonDiagnostics = false;
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
             switch (arg) {
@@ -95,6 +104,9 @@ public final class Main {
                         return usageError(err, "unsupported encoding " + args[i]);
                     }
                 }
+                case "--source-map" -> sourceMaps = true;
+                case "--diagnostics=json" -> jsonDiagnostics = true;
+                case "--diagnostics=text" -> jsonDiagnostics = false;
                 case "-d" -> {
                     if (++i == args.length) {
                         return usageError(err, "missing directory after -d");
@@ -134,7 +146,8 @@ public final class Main {
             if (files.isEmpty()) {
                 return usageError(err, "no " + SOURCE_EXTENSION + " files found");
             }
-            return compile(files, outputDir, new CompilerOptions(classPath), encoding, err);
+            return compile(files, outputDir, new CompilerOptions(classPath), encoding, sourceMaps, jsonDiagnostics,
+                    out, err);
         } catch (IOException | UncheckedIOException e) {
             err.println("javaasync: error: " + e.getMessage());
             return EXIT_IO_ERROR;
@@ -152,6 +165,7 @@ public final class Main {
     }
 
     private static int compile(List<Path> files, Path outputDir, CompilerOptions options, Charset encoding,
+                               boolean sourceMaps, boolean jsonDiagnostics, PrintStream out,
                                PrintStream err) throws IOException {
         List<SourceFile> sources = new ArrayList<>();
         Map<String, String> texts = new HashMap<>();
@@ -162,14 +176,22 @@ public final class Main {
         }
         List<CompilationResult> results = new JavaAsyncCompiler().compile(sources, options);
         int errors = 0;
+        List<String> json = new ArrayList<>();
         for (CompilationResult result : results) {
             for (Diagnostic d : result.diagnostics()) {
-                err.println(d);
-                printExcerpt(err, texts.get(d.source()), d);
+                if (jsonDiagnostics) {
+                    json.add(d.toJson());
+                } else {
+                    err.println(d);
+                    printExcerpt(err, texts.get(d.source()), d);
+                }
                 if (d.isError()) {
                     errors++;
                 }
             }
+        }
+        if (jsonDiagnostics) {
+            out.println("{\"diagnostics\":[" + String.join(",", json) + "]}");
         }
 
         Map<String, Path> outputs = new HashMap<>();
@@ -182,7 +204,9 @@ public final class Main {
             }
         }
         if (errors > 0) {
-            err.println(errors + (errors == 1 ? " error" : " errors"));
+            if (!jsonDiagnostics) {
+                err.println(errors + (errors == 1 ? " error" : " errors"));
+            }
             return EXIT_COMPILE_ERRORS;
         }
 
@@ -190,6 +214,10 @@ public final class Main {
             Path target = outputDir.resolve(r.outputPath());
             Files.createDirectories(target.getParent());
             Files.writeString(target, r.javaSource().orElseThrow(), encoding);
+            if (sourceMaps) {
+                Files.writeString(target.resolveSibling(target.getFileName() + ".jasyncmap"),
+                        r.sourceMap().orElseThrow().toJson(), encoding);
+            }
         }
         return EXIT_OK;
     }

@@ -180,4 +180,72 @@ class MainTest {
                     .get(5, java.util.concurrent.TimeUnit.SECONDS));
         }
     }
+
+    private static final String ASYNC_SOURCE = """
+            package app;
+
+            import java.util.concurrent.CompletableFuture;
+
+            public class Two {
+                public async CompletableFuture<String> run(CompletableFuture<String> f) {
+                    return await f;
+                }
+            }
+            """;
+
+    @Test
+    void sourceMapOptionWritesSidecarNextToGeneratedFile() throws IOException {
+        Path file = write("src/Two.jasync", ASYNC_SOURCE);
+        Path outDir = temp.resolve("out");
+
+        assertEquals(Main.EXIT_OK, run("-d", outDir.toString(), "--source-map", file.toString()), stderr());
+
+        String map = Files.readString(outDir.resolve("app/Two.java.jasyncmap"), StandardCharsets.UTF_8);
+        assertTrue(map.startsWith("{\"version\":1,\"source\":\"Two.jasync\",\"generated\":\"Two.java\",\"lines\":["), map);
+        String java = Files.readString(outDir.resolve("app/Two.java"), StandardCharsets.UTF_8);
+        assertTrue(java.contains("\n// @javaasync-generated source=Two.jasync\n"), java);
+    }
+
+    @Test
+    void defaultOutputHasNoSidecar() throws IOException {
+        Path file = write("src/Two.jasync", ASYNC_SOURCE);
+        Path outDir = temp.resolve("out");
+
+        assertEquals(Main.EXIT_OK, run("-d", outDir.toString(), file.toString()), stderr());
+
+        assertTrue(Files.exists(outDir.resolve("app/Two.java")));
+        assertFalse(Files.exists(outDir.resolve("app/Two.java.jasyncmap")));
+        assertEquals("", out.toString(StandardCharsets.UTF_8));
+        assertEquals("", stderr());
+    }
+
+    @Test
+    void jsonDiagnosticsAreWrittenToStandardOutput() throws IOException {
+        Path bad = write("src/Bad.jasync", "class Bad {\n  async int \"x\";\n}\n");
+        Path outDir = temp.resolve("out");
+
+        assertEquals(Main.EXIT_COMPILE_ERRORS, run("-d", outDir.toString(), "--diagnostics=json", bad.toString()));
+
+        String json = out.toString(StandardCharsets.UTF_8);
+        assertTrue(json.startsWith("{\"diagnostics\":[{\"source\":"), json);
+        assertTrue(json.contains("\"line\":2,\"column\":"), json);
+        assertTrue(json.contains("\"severity\":\"error\",\"code\":\"JA"), json);
+        assertEquals("", stderr());
+        assertFalse(Files.exists(outDir));
+    }
+
+    @Test
+    void jsonDiagnosticsAreEmptyWhenThereAreNone() throws IOException {
+        Path file = write("src/Two.jasync", ASYNC_SOURCE);
+
+        assertEquals(Main.EXIT_OK, run("-d", temp.resolve("out").toString(), "--diagnostics=json", file.toString()),
+                stderr());
+
+        assertEquals("{\"diagnostics\":[]}" + System.lineSeparator(), out.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void unknownDiagnosticsFormatIsAUsageError() {
+        assertEquals(Main.EXIT_USAGE, run("-d", "out", "--diagnostics=xml", "x.jasync"));
+    }
 }
