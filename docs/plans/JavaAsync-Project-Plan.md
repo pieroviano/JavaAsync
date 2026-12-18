@@ -344,14 +344,14 @@ asynchronous libraries.
 
 ### Phase 8 --- Tooling and release quality
 
--   [ ] Add command-line options and useful error reporting.
--   [ ] Add deterministic generation tests.
--   [ ] Add compile-and-run integration tests.
--   [ ] Add negative tests for invalid syntax and unsupported
+-   [x] Add command-line options and useful error reporting.
+-   [x] Add deterministic generation tests.
+-   [x] Add compile-and-run integration tests.
+-   [x] Add negative tests for invalid syntax and unsupported
     constructs.
--   [ ] Test generated code on each supported JDK.
--   [ ] Add source mapping or generated-code annotations for debugging.
--   [ ] Document installation, usage and limitations.
+-   [x] Test generated code on each supported JDK.
+-   [x] Add source mapping or generated-code annotations for debugging.
+-   [x] Document installation, usage and limitations.
 -   [ ] Publish an initial release.
 
 **Deliverable:** a usable, documented transpiler.

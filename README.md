@@ -11,54 +11,109 @@ public async CompletableFuture<String> loadAsync() {
 }
 ```
 
-## Status
-
-Early development. See the [project plan](docs/plans/JavaAsync-Project-Plan.md), the
-[interop guide](docs/interop.md) and the
-[language specification](docs/language-spec.md).
-
-| Works today | Not yet |
-|---|---|
-| Async methods transformed into non-blocking state machines: `await` in any expression with Java's evaluation order, in `if`, loops, `switch`, labeled blocks, `try`/`catch`/`finally` and try-with-resources | `await` in switch expressions and `assert`; pattern switches around `await` |
-| Type checking through `javac`, with errors reported at `.jasync` positions | |
-| Awaiting any `CompletionStage`; async methods in classes, interfaces, enums, records; generic and static methods | Async lambdas |
-| Pass-through of files without async methods, byte for byte | |
-
-Unsupported constructs are reported (`JA9001`, `JA9004`–`JA9006`), never miscompiled. The
+An async method returns a `CompletableFuture<T>` and runs without blocking. `await`
+suspends it until a `CompletionStage` completes, then continues where it left off.
+This works inside expressions, loops, `switch`, and `try`/`catch`/`finally`. The
 generated code for the [first example](examples/milestone1/Example.jasync) is in
 [the golden test file](javaasync-compiler/src/test/resources/golden/examples/milestone1/Example.java).
 
-## Building
+## Status
 
-Requires JDK 17 or later; the transpiler itself needs a JDK (not a JRE) at run
-time, because it uses `javac` for type checking. Maven comes with the Maven
-Wrapper.
+Version 0.1, before its first release. See the
+[language specification](docs/language-spec.md), the [interop guide](docs/interop.md)
+and the [project plan](docs/plans/JavaAsync-Project-Plan.md).
+
+| Works | Not yet |
+|---|---|
+| `await` in any expression, preserving Java's evaluation order, and in `if`, loops, `switch` statements, labeled blocks, `try`/`catch`/`finally` and try-with-resources | `await` in switch expressions and `assert`; pattern switches and record patterns around `await` |
+| Type checking through `javac`, with errors reported at `.jasync` positions | Async lambdas |
+| Awaiting any `CompletionStage`; async methods in classes, interfaces, enums and records; generic and static methods | Interrupting the method body when its future is cancelled ([why](docs/interop.md#cancellation)) |
+| Files without async methods are copied unchanged, byte for byte | A Maven or Gradle plugin |
+
+Unsupported constructs are reported as errors (`JA9001`, `JA9004`–`JA9006`; see
+[the specification, section 11](docs/language-spec.md#11-current-implementation-state-machines)).
+They are never miscompiled.
+
+## Requirements
+
+- The transpiler needs a **JDK** (not a JRE), version 17 or later, because it
+  type-checks the code with `javac`. It is tested on JDK 17, 21 and 25.
+- The generated code compiles with any JDK that accepts the input itself. It uses
+  only `CompletableFuture` and `CompletionStage` APIs that have existed since
+  Java 8.
+
+## Installation
+
+There is no published binary yet. Build from source:
 
 ```shell
-# JAVA_HOME must point to a JDK
+# JAVA_HOME must point to a JDK 17+
 ./mvnw verify          # Windows: mvnw.cmd verify
 ```
 
-To check the grammar against a large body of plain Java, for example the
-extracted JDK `lib/src.zip`, run:
-
-```shell
-./mvnw -pl javaasync-grammar test -Dtest=PlainJavaCorpusTest -Djavaasync.corpus=<dir>
-```
+This produces the self-contained command-line jar
+`javaasync-compiler/target/javaasync-compiler-<version>-cli.jar`.
 
 ## Usage
 
 ```shell
-java -jar javaasync-compiler/target/javaasync-compiler-0.1.0-SNAPSHOT-cli.jar -d <output-dir> [-cp <class-path>] <file-or-directory>...
+java -jar javaasync-compiler-<version>-cli.jar -d <output-dir> [-cp <class-path>] [-encoding <charset>] <file-or-directory>...
 ```
 
-All inputs are compiled together. `-cp` lists the classes and jars they use.
-Directories are searched for `*.jasync` files. Each file becomes
-`<output-dir>/<package path>/<name>.java`. Diagnostics go to standard error as
-`file:line:column: error: CODE: message`. Nothing is written if any file has
-errors. Exit codes: 0 success, 1 compile errors, 2 usage error, 3 I/O error.
+- All inputs are compiled together, so they can refer to each other. `-cp` lists
+  the compiled classes and jars that they use.
+- Directories are searched for `*.jasync` files. Each file becomes
+  `<output-dir>/<package path>/<name>.java`.
+- Diagnostics go to standard error, formatted like `javac`'s: a
+  `file:line:column: error: CODE: message` line, followed by the source line and
+  a caret.
+- Nothing is written if any file has errors.
+- Exit codes: 0 success, 1 errors in the sources, 2 usage error, 3 I/O error,
+  4 internal error (please report it with the input that caused it).
 
-## Layout
+Compile the output like any other Java source, for example:
+
+```shell
+java -jar javaasync-compiler-<version>-cli.jar -d build/generated src/main/jasync
+javac -d build/classes $(find build/generated -name '*.java')
+```
+
+### Reading and debugging generated code
+
+Each async method becomes a state machine inside the same method, with the same
+signature. In stack traces, the body's frames appear as the step lambda of that
+method (`lambda$<method>$N`, in the same class). A generated file
+starts with a comment naming its `.jasync` source. Each state is marked
+`// line N` and each suspension `// await, line N`, with line numbers referring to
+the source. Local variables are fields of a local class `$Frame`, so a debugger
+shows them as `$frame.name`.
+
+## Limitations
+
+- See the [specification, section 11](docs/language-spec.md#11-current-implementation-state-machines)
+  for the constructs that cannot contain `await` yet.
+- The method body continues on the thread that completes the awaited stage. Awaiting
+  a stage does not move the method to another executor
+  ([details](docs/interop.md#threads-where-code-after-await-runs)).
+- Cancelling the returned future does not stop the method body. Pass a
+  cancellation signal instead ([pattern](docs/interop.md#cancellation)).
+- Input syntax is Java 17. Later syntax is accepted where the grammar supports it,
+  and `javac` attributes it with the language level of the JDK running the
+  transpiler.
+- Types named `async` or `await` are not supported.
+
+## Development
+
+```shell
+./mvnw verify
+# Also parse a large body of plain Java, e.g. java.base extracted from the JDK's lib/src.zip:
+./mvnw -pl javaasync-grammar test -Dtest=PlainJavaCorpusTest -Djavaasync.corpus=<dir>
+```
+
+The tests compile the generated code with `javac` (`-Xlint:all -Werror`) and run
+it. `EquivalenceTest` checks that each scenario behaves exactly like the same code
+run synchronously, with futures that are already complete and with futures that
+complete later. CI builds on JDK 17, 21 and 25.
 
 ```text
 JavaAsync/
