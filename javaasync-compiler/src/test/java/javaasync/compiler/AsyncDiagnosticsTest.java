@@ -127,4 +127,26 @@ class AsyncDiagnosticsTest {
         assertEquals(1, missingReturn.size(), missingReturn.toString());
         assertTrue(missingReturn.get(0).message().contains("missing return"), missingReturn.toString());
     }
+
+    @Test
+    void syntaxErrorsNearAwaitExplainTheRule() {
+        List<Diagnostic> missingOperand = compile("""
+                async CompletableFuture<Void> m() {
+                    String s = await;
+                }
+                """);
+        assertEquals(DiagnosticCode.SYNTAX, missingOperand.get(0).code());
+        assertTrue(missingOperand.get(0).message().contains("must be followed by"), missingOperand.toString());
+
+        List<Diagnostic> inAnonymousClass = compile("""
+                async CompletableFuture<Void> m() {
+                    Runnable r = new Runnable() {
+                        public void run() { await f(); }
+                    };
+                }
+                """);
+        assertEquals(DiagnosticCode.SYNTAX, inAnonymousClass.get(0).code());
+        assertTrue(inAnonymousClass.get(0).message().contains("only valid inside the body of an async method"),
+                inAnonymousClass.toString());
+    }
 }

@@ -4,7 +4,10 @@ import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.UncheckedIOException;
+import java.nio.charset.Charset;
+import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
+import java.nio.charset.UnsupportedCharsetException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -24,7 +27,7 @@ import javaasync.compiler.SourceFile;
 /**
  * Command-line entry point.
  *
- * <pre>javaasync -d &lt;output-dir&gt; &lt;file-or-directory&gt;...</pre>
+ * <pre>javaasync -d &lt;output-dir&gt; [-cp &lt;path&gt;] [-encoding &lt;charset&gt;] &lt;file-or-directory&gt;...</pre>
  *
  * Directories are searched recursively for {@code *.jasync} files. Each output file is written to
  * {@code <output-dir>/<package path>/<name>.java}. Nothing is written if any input has errors.
@@ -35,11 +38,13 @@ public final class Main {
     public static final int EXIT_COMPILE_ERRORS = 1;
     public static final int EXIT_USAGE = 2;
     public static final int EXIT_IO_ERROR = 3;
+    /** A bug in JavaAsync itself, not in the input. */
+    public static final int EXIT_INTERNAL_ERROR = 4;
 
     static final String SOURCE_EXTENSION = ".jasync";
 
     private static final String USAGE = """
-            Usage: javaasync -d <output-dir> [-cp <path>] <file-or-directory>...
+            Usage: javaasync -d <output-dir> [-cp <path>] [-encoding <charset>] <file-or-directory>...
 
             Translates JavaAsync sources to standard Java sources.
             Directories are searched recursively for *%s files.
@@ -48,7 +53,12 @@ public final class Main {
               -d <dir>     Directory for the generated .java files (required).
               -cp <path>, -classpath <path>, --class-path <path>
                            Classes and jars the sources use, separated by '%s'.
+              -encoding <charset>
+                           Encoding of the sources (default UTF-8); output is written in the same encoding.
+              --version    Show the version.
               -h, --help   Show this help.
+
+            Exit codes: 0 success, 1 errors in the sources, 2 usage error, 3 I/O error, 4 internal error.
             """.formatted(SOURCE_EXTENSION, File.pathSeparator);
 
     private Main() {
@@ -63,12 +73,27 @@ public final class Main {
         Path outputDir = null;
         List<Path> classPath = new ArrayList<>();
         List<Path> inputs = new ArrayList<>();
+        Charset encoding = StandardCharsets.UTF_8;
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
             switch (arg) {
                 case "-h", "--help" -> {
                     out.print(USAGE);
                     return EXIT_OK;
+                }
+                case "--version", "-version" -> {
+                    out.println("javaasync " + version());
+                    return EXIT_OK;
+                }
+                case "-encoding", "--encoding" -> {
+                    if (++i == args.length) {
+                        return usageError(err, "missing charset after " + arg);
+                    }
+                    try {
+                        encoding = Charset.forName(args[i]);
+                    } catch (IllegalCharsetNameException | UnsupportedCharsetException e) {
+                        return usageError(err, "unsupported encoding " + args[i]);
+                    }
                 }
                 case "-d" -> {
                     if (++i == args.length) {
@@ -109,24 +134,38 @@ public final class Main {
             if (files.isEmpty()) {
                 return usageError(err, "no " + SOURCE_EXTENSION + " files found");
             }
-            return compile(files, outputDir, new CompilerOptions(classPath), err);
+            return compile(files, outputDir, new CompilerOptions(classPath), encoding, err);
         } catch (IOException | UncheckedIOException e) {
             err.println("javaasync: error: " + e.getMessage());
             return EXIT_IO_ERROR;
+        } catch (RuntimeException | StackOverflowError e) {
+            err.println("javaasync: internal error: " + e + "; please report it with the input that caused it");
+            e.printStackTrace(err);
+            return EXIT_INTERNAL_ERROR;
         }
     }
 
-    private static int compile(List<Path> files, Path outputDir, CompilerOptions options, PrintStream err)
-            throws IOException {
+    /** The version from the jar manifest, or "development build" when run from classes. */
+    static String version() {
+        String v = Main.class.getPackage().getImplementationVersion();
+        return v != null ? v : "development build";
+    }
+
+    private static int compile(List<Path> files, Path outputDir, CompilerOptions options, Charset encoding,
+                               PrintStream err) throws IOException {
         List<SourceFile> sources = new ArrayList<>();
+        Map<String, String> texts = new HashMap<>();
         for (Path file : files) {
-            sources.add(new SourceFile(file.toString(), Files.readString(file, StandardCharsets.UTF_8)));
+            String text = Files.readString(file, encoding);
+            sources.add(new SourceFile(file.toString(), text));
+            texts.put(file.toString(), text);
         }
         List<CompilationResult> results = new JavaAsyncCompiler().compile(sources, options);
         int errors = 0;
         for (CompilationResult result : results) {
             for (Diagnostic d : result.diagnostics()) {
                 err.println(d);
+                printExcerpt(err, texts.get(d.source()), d);
                 if (d.isError()) {
                     errors++;
                 }
@@ -150,9 +189,27 @@ public final class Main {
         for (CompilationResult r : results) {
             Path target = outputDir.resolve(r.outputPath());
             Files.createDirectories(target.getParent());
-            Files.writeString(target, r.javaSource().orElseThrow(), StandardCharsets.UTF_8);
+            Files.writeString(target, r.javaSource().orElseThrow(), encoding);
         }
         return EXIT_OK;
+    }
+
+    /** The source line of the diagnostic and a caret under its column, as javac prints them. */
+    static void printExcerpt(PrintStream err, String text, Diagnostic d) {
+        if (text == null || d.line() < 1) {
+            return;
+        }
+        String[] lines = text.split("\\r\\n|\\r|\\n", -1);
+        if (d.line() > lines.length) {
+            return;
+        }
+        String line = lines[d.line() - 1];
+        StringBuilder caret = new StringBuilder();
+        for (int i = 0; i < Math.min(d.column() - 1, line.length()); i++) {
+            caret.append(line.charAt(i) == '\t' ? '\t' : ' ');
+        }
+        err.println(line);
+        err.println(caret.append('^'));
     }
 
     /** Explicit files are taken as given; directories are searched for source files. Null on a usage error. */

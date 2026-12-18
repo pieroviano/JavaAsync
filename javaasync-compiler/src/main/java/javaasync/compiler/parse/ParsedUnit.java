@@ -7,9 +7,11 @@ import javaasync.compiler.DiagnosticCode;
 import javaasync.compiler.SourceFile;
 import javaasync.grammar.JavaAsyncLexer;
 import javaasync.grammar.JavaAsyncParser;
+import javaasync.grammar.JavaAsyncParserBase;
 import org.antlr.v4.runtime.BaseErrorListener;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.Token;
@@ -28,8 +30,13 @@ public final class ParsedUnit {
             @Override
             public void syntaxError(Recognizer<?, ?> recognizer, Object offendingSymbol, int line,
                                     int charPositionInLine, String msg, RecognitionException e) {
-                String hint = isNearAwait(offendingSymbol)
-                        ? " ('await' is only valid inside the body of an async method)" : "";
+                String hint = "";
+                if (isNearAwait(offendingSymbol)) {
+                    boolean inAsync = recognizer instanceof Parser p
+                            && JavaAsyncParserBase.isInAsyncMethodBody(p.getContext());
+                    hint = inAsync ? " ('await' must be followed by the expression to await)"
+                            : " ('await' is only valid inside the body of an async method)";
+                }
                 syntaxErrors.add(Diagnostic.error(DiagnosticCode.SYNTAX, source.name(), line,
                         charPositionInLine + 1, msg + hint));
             }

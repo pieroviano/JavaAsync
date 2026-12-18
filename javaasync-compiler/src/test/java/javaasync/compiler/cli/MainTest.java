@@ -71,6 +71,7 @@ class MainTest {
         assertEquals(Main.EXIT_COMPILE_ERRORS, run("-d", outDir.toString(), good.toString(), bad.toString()));
 
         assertTrue(stderr().contains(bad + ":2:3: error: JA1001: "), stderr());
+        assertTrue(stderr().contains("\n  async int x;" + System.lineSeparator() + "  ^"), stderr());
         assertTrue(stderr().contains("1 error"), stderr());
         assertFalse(Files.exists(outDir));
     }
@@ -111,6 +112,7 @@ class MainTest {
         assertEquals(Main.EXIT_USAGE, run("-d"));
         assertEquals(Main.EXIT_USAGE, run("-d", "out", "--bogus"));
         assertEquals(Main.EXIT_USAGE, run("-d", "out", "-cp"));
+        assertEquals(Main.EXIT_USAGE, run("-d", "out", "-encoding", "no-such-charset", "x.jasync"));
         assertEquals(Main.EXIT_USAGE, run("-d", "out", temp.resolve("missing.jasync").toString()));
         assertEquals(Main.EXIT_USAGE, run("-d", "out", temp.toString()));
         assertTrue(stderr().contains("no .jasync files found"), stderr());
@@ -120,5 +122,62 @@ class MainTest {
     void help() {
         assertEquals(Main.EXIT_OK, run("--help"));
         assertTrue(out.toString(StandardCharsets.UTF_8).startsWith("Usage: javaasync"));
+    }
+
+    @Test
+    void version() {
+        assertEquals(Main.EXIT_OK, run("--version"));
+        assertTrue(out.toString(StandardCharsets.UTF_8).startsWith("javaasync "));
+    }
+
+    @Test
+    void encodingAppliesToInputAndOutput() throws IOException {
+        String text = "class L { String s = \"\u00e9t\u00e9\"; }\n";
+        Path file = temp.resolve("L.jasync");
+        Files.writeString(file, text, StandardCharsets.ISO_8859_1);
+        Path outDir = temp.resolve("out");
+
+        assertEquals(Main.EXIT_OK, run("-d", outDir.toString(), "-encoding", "ISO-8859-1", file.toString()),
+                stderr());
+
+        assertEquals(text, Files.readString(outDir.resolve("L.java"), StandardCharsets.ISO_8859_1));
+    }
+
+    /** End to end: the command line's output compiles with javac and runs. */
+    @Test
+    void generatedFilesCompileAndRun() throws Exception {
+        write("src/app/Greeter.jasync", """
+                package app;
+
+                import java.util.concurrent.CompletableFuture;
+
+                public class Greeter {
+                    public async CompletableFuture<String> greet(CompletableFuture<String> name) {
+                        String greeting = "Hello";
+                        for (int i = 0; i < 2; i++) {
+                            greeting += ", " + await name;
+                        }
+                        return greeting;
+                    }
+                }
+                """);
+        Path outDir = temp.resolve("out");
+        assertEquals(Main.EXIT_OK, run("-d", outDir.toString(), temp.resolve("src").toString()), stderr());
+
+        Path classes = temp.resolve("classes");
+        javax.tools.JavaCompiler javac = javax.tools.ToolProvider.getSystemJavaCompiler();
+        assertEquals(0, javac.run(null, null, null, "--release", "17", "-Xlint:all", "-Werror", "-d",
+                classes.toString(), outDir.resolve("app/Greeter.java").toString()));
+        try (java.net.URLClassLoader loader = new java.net.URLClassLoader(
+                new java.net.URL[] {classes.toUri().toURL()}, getClass().getClassLoader())) {
+            Class<?> type = loader.loadClass("app.Greeter");
+            Object greeter = type.getConstructor().newInstance();
+            java.util.concurrent.CompletableFuture<String> name = new java.util.concurrent.CompletableFuture<>();
+            Object result = type.getMethod("greet", java.util.concurrent.CompletableFuture.class)
+                    .invoke(greeter, name);
+            name.complete("World");
+            assertEquals("Hello, World, World", ((java.util.concurrent.CompletableFuture<?>) result)
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS));
+        }
     }
 }

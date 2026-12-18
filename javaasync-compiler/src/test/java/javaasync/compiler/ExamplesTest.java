@@ -176,4 +176,19 @@ class ExamplesTest {
     private static String normalize(String text) {
         return text.replace("\r\n", "\n");
     }
+
+    /** The same inputs always produce the same output, whatever their order. */
+    @Test
+    void generationIsDeterministic() throws IOException {
+        Map<String, String> sources = examples();
+        Map<String, String> first = Transpile.toJava(sources);
+        Map<String, String> reversed = new LinkedHashMap<>();
+        List<String> names = new java.util.ArrayList<>(sources.keySet());
+        java.util.Collections.reverse(names);
+        names.forEach(n -> reversed.put(n, sources.get(n)));
+        for (int i = 0; i < 3; i++) {
+            assertEquals(first, Transpile.toJava(sources));
+            assertEquals(first, Transpile.toJava(reversed));
+        }
+    }
 }
