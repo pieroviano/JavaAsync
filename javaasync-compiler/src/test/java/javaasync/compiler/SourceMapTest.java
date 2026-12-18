@@ -1,0 +1,321 @@
+package javaasync.compiler;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The source map of generated code. Golden files live next to the generated code in
+ * {@code src/test/resources/golden}; run with {@code -DupdateGolden=true} to rewrite them, then review the diff.
+ */
+class SourceMapTest {
+
+    private static final Path EXAMPLES = Paths.get("..", "examples");
+    private static final Path GOLDEN = Paths.get("src", "test", "resources", "golden");
+    private static final boolean UPDATE = Boolean.getBoolean("updateGolden");
+
+    /** Compiles the sources together, as the CLI does; results by source name. */
+    private static Map<String, CompilationResult> compileAll(Map<String, String> sources) {
+        List<SourceFile> files = new ArrayList<>();
+        sources.forEach((name, text) -> files.add(new SourceFile(name, text)));
+        Map<String, CompilationResult> results = new java.util.LinkedHashMap<>();
+        for (CompilationResult r : new JavaAsyncCompiler().compile(files, CompilerOptions.defaults())) {
+            assertEquals(List.of(), r.diagnostics());
+            results.put(r.source().name(), r);
+        }
+        return results;
+    }
+
+    private static CompilationResult compile(String name, String text) {
+        CompilationResult r = new JavaAsyncCompiler().compile(new SourceFile(name, text));
+        assertEquals(List.of(), r.diagnostics());
+        return r;
+    }
+
+    private static List<String> lines(String text) {
+        List<String> lines = new ArrayList<>(List.of(text.split("\r?\n", -1)));
+        if (lines.get(lines.size() - 1).isEmpty()) {
+            lines.remove(lines.size() - 1);
+        }
+        return lines;
+    }
+
+    /** The generated line that has exactly this text (ignoring indentation), which must be unique. */
+    private static int generatedLine(CompilationResult r, String trimmed) {
+        List<String> generated = lines(r.javaSource().orElseThrow());
+        List<Integer> found = new ArrayList<>();
+        for (int i = 0; i < generated.size(); i++) {
+            if (generated.get(i).strip().equals(trimmed)) {
+                found.add(i + 1);
+            }
+        }
+        assertEquals(1, found.size(), "lines equal to '" + trimmed + "': " + found);
+        return found.get(0);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Properties
+
+    /** Checks what must hold for every map: all lines are mapped, to lines of the source. */
+    private static void assertWellFormed(CompilationResult r) {
+        SourceMap map = r.sourceMap().orElseThrow();
+        List<String> generated = lines(r.javaSource().orElseThrow());
+        int sourceLines = lines(r.source().text()).size();
+        assertEquals(generated.size(), map.generatedLineCount());
+        for (int g = 1; g <= generated.size(); g++) {
+            int s = map.sourceLine(g);
+            assertTrue(s >= 1 && s <= sourceLines, "generated line " + g + " maps to " + s);
+        }
+    }
+
+    /**
+     * A line of generated code that is a line of the source, and appears once in the source, maps to that line:
+     * copied statements, and the code around the methods, keep their lines.
+     */
+    private static void assertUniqueLinesKeepTheirSource(CompilationResult r) {
+        SourceMap map = r.sourceMap().orElseThrow();
+        List<String> source = lines(r.source().text());
+        Map<String, List<Integer>> bySource = new HashMap<>();
+        for (int i = 0; i < source.size(); i++) {
+            bySource.computeIfAbsent(source.get(i).strip(), k -> new ArrayList<>()).add(i + 1);
+        }
+        List<String> generated = lines(r.javaSource().orElseThrow());
+        int checked = 0;
+        for (int g = 1; g <= generated.size(); g++) {
+            String text = generated.get(g - 1).strip();
+            List<Integer> origin = bySource.get(text);
+            if (origin != null && origin.size() == 1 && text.length() > 12 && !text.startsWith("//")) {
+                assertEquals(origin.get(0), map.sourceLine(g), "generated line " + g + ": " + text);
+                checked++;
+            }
+        }
+        assertTrue(checked > 0);
+    }
+
+    @Test
+    void equivalenceScenariosAreFullyMappedAndKeepTheirLines() {
+        CompilationResult r = compile("Case.jasync", EquivalenceTest.sourceText());
+        assertWellFormed(r);
+        assertUniqueLinesKeepTheirSource(r);
+    }
+
+    @Test
+    void examplesAreFullyMappedAndKeepTheirLines() throws IOException {
+        for (CompilationResult r : compileAll(examples()).values()) {
+            assertWellFormed(r);
+            assertUniqueLinesKeepTheirSource(r);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Specific behavior
+
+    private static final String TWO_METHODS = """
+            package demo;
+
+            import java.util.concurrent.CompletableFuture;
+
+            public class Two {
+                int before = 1;
+
+                public async CompletableFuture<String> first() {
+                    String a = await load("a");
+                    String b = await load(
+                            "b");
+                    return a + b;
+                }
+
+                int between = 2;
+
+                public async
+                        CompletableFuture<Void> second() {
+                    int x = 5;
+                    await CompletableFuture.completedFuture(x);
+                }
+
+                int after = 3;
+
+                private CompletableFuture<String> load(String s) {
+                    return CompletableFuture.completedFuture(s);
+                }
+            }
+            """;
+
+    @Test
+    void synthesizedStatementsMapToTheirSourceStatement() {
+        CompilationResult r = compile("Two.jasync", TWO_METHODS);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertWellFormed(r);
+        // 'a' is hoisted into the frame: its declaration, and the assignment after the await, map to line 9.
+        assertEquals(9, map.sourceLine(generatedLine(r, "String a;")));
+        assertEquals(9, map.sourceLine(generatedLine(r, "$frame.a = $frame.$await0;")));
+        assertEquals(12, map.sourceLine(generatedLine(r, "$result.complete($frame.a + $frame.b);")));
+        // Statements of the second method; the removed line break after 'async' must not shift what follows.
+        assertEquals(19, map.sourceLine(generatedLine(r, "$frame.x = 5;")));
+        assertEquals(25, map.sourceLine(generatedLine(r, "private CompletableFuture<String> load(String s) {")));
+    }
+
+    @Test
+    void codeOutsideAsyncMethodsKeepsItsLine() {
+        CompilationResult r = compile("Two.jasync", TWO_METHODS);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(6, map.sourceLine(generatedLine(r, "int before = 1;")));
+        assertEquals(15, map.sourceLine(generatedLine(r, "int between = 2;")));
+        assertEquals(23, map.sourceLine(generatedLine(r, "int after = 3;")));
+        assertEquals(1, map.sourceLine(1));
+        assertEquals(1, map.sourceLine(2));
+    }
+
+    @Test
+    void methodFramingBelongsToTheDeclaration() {
+        CompilationResult r = compile("Two.jasync", TWO_METHODS);
+        SourceMap map = r.sourceMap().orElseThrow();
+        List<String> generated = lines(r.javaSource().orElseThrow());
+        List<Integer> frames = new ArrayList<>();
+        for (int g = 1; g <= generated.size(); g++) {
+            if (generated.get(g - 1).strip().equals("final class $Frame {")) {
+                frames.add(map.sourceLine(g));
+            }
+        }
+        assertEquals(List.of(8, 18), frames);
+        List<Integer> runs = new ArrayList<>();
+        for (int g = 1; g <= generated.size(); g++) {
+            if (generated.get(g - 1).equals("        $frame.$step.run();")) {
+                runs.add(map.sourceLine(g));
+            }
+        }
+        assertEquals(List.of(8, 18), runs);
+    }
+
+    @Test
+    void crLfSourcesAreMapped() {
+        CompilationResult r = compile("Two.jasync", TWO_METHODS.replace("\n", "\r\n"));
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertWellFormed(r);
+        assertEquals(9, map.sourceLine(generatedLine(r, "String a;")));
+        assertEquals(23, map.sourceLine(generatedLine(r, "int after = 3;")));
+    }
+
+    @Test
+    void fileWithoutAsyncMethodsIsMappedLineForLine() {
+        String text = "package p;\n\nclass A {\n    int x;\n}\n";
+        CompilationResult r = compile("A.jasync", text);
+        assertEquals(text, r.javaSource().orElseThrow());
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(5, map.generatedLineCount());
+        for (int i = 1; i <= 5; i++) {
+            assertEquals(i, map.sourceLine(i));
+        }
+    }
+
+    @Test
+    void sourceContainingTheMarkerCharacterIsUnaffected() {
+        String text = TWO_METHODS.replace("int before = 1;", "String before = \"﷐B0;\";");
+        CompilationResult r = compile("Two.jasync", text);
+        assertTrue(r.javaSource().orElseThrow().contains("\"﷐B0;\""));
+        assertWellFormed(r);
+        assertEquals(23, r.sourceMap().orElseThrow().sourceLine(generatedLine(r, "int after = 3;")));
+    }
+
+    @Test
+    void mapIsAbsentWhenThereAreErrors() {
+        CompilationResult r = new JavaAsyncCompiler().compile(new SourceFile("Bad.jasync", "class { "));
+        assertTrue(r.hasErrors());
+        assertTrue(r.sourceMap().isEmpty());
+    }
+
+    @Test
+    void reverseLookupFindsAllGeneratedLines() {
+        CompilationResult r = compile("Two.jasync", TWO_METHODS);
+        SourceMap map = r.sourceMap().orElseThrow();
+        int line = generatedLine(r, "String a;");
+        assertTrue(map.generatedLines(9).contains(line));
+        assertTrue(map.generatedLines(9).size() > 1);
+        assertEquals(List.of(), map.generatedLines(1000));
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Formats
+
+    @Test
+    void jsonSidecarFormat() {
+        SourceMap map = SourceMap.of("A\"b.jasync", "A.java", new int[] {1, 1, 2, 3});
+        assertEquals("{\"version\":1,\"source\":\"A\\\"b.jasync\",\"generated\":\"A.java\",\"lines\":[1,1,2,3]}\n",
+                map.toJson());
+    }
+
+    @Test
+    void smapFormat() {
+        SourceMap map = SourceMap.of("Hello.jasync", "Hello.java", new int[] {1, 1, 2, 3, 3, 7, 8});
+        assertEquals("""
+                SMAP
+                Hello.java
+                JavaAsync
+                *S JavaAsync
+                *F
+                + 1 Hello.jasync
+                src/main/jasync/demo/Hello.jasync
+                *L
+                1:1
+                1,3:2
+                3:5
+                7,2:6
+                *E
+                """, map.toSmap("src\\main\\jasync\\demo\\Hello.jasync"));
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Golden files
+
+    private static Map<String, String> examples() throws IOException {
+        Map<String, String> sources = new java.util.TreeMap<>();
+        try (Stream<Path> s = Files.walk(EXAMPLES)) {
+            for (Path file : s.filter(p -> p.toString().endsWith(".jasync")).sorted().toList()) {
+                sources.put(file.toString(), Files.readString(file, StandardCharsets.UTF_8));
+            }
+        }
+        return sources;
+    }
+
+    private static void assertGolden(Path golden, String actual) throws IOException {
+        if (UPDATE) {
+            Files.createDirectories(golden.getParent());
+            Files.writeString(golden, actual, StandardCharsets.UTF_8);
+        }
+        assertTrue(Files.exists(golden), "Missing golden file " + golden);
+        assertEquals(Files.readString(golden, StandardCharsets.UTF_8).replace("\r\n", "\n"), actual,
+                "Source map differs from " + golden);
+    }
+
+    @Test
+    void examplesMatchGoldenMaps() throws IOException {
+        for (CompilationResult r : compileAll(examples()).values()) {
+            Path golden = GOLDEN.resolve(r.outputPath());
+            // The SMAP file path is relative to the examples root here, as it would be to a project root.
+            String sourcePath = Paths.get("..").relativize(Paths.get(r.source().name())).toString();
+            assertGolden(golden.resolveSibling(golden.getFileName() + ".jasyncmap"), r.sourceMap().orElseThrow().toJson());
+            assertGolden(golden.resolveSibling(golden.getFileName() + ".smap"),
+                    r.sourceMap().orElseThrow().toSmap(sourcePath));
+        }
+    }
+
+    @Test
+    void equivalenceScenariosMatchGoldenMap() throws IOException {
+        CompilationResult r = compile("Case.jasync", EquivalenceTest.sourceText());
+        assertFalse(r.sourceMap().isEmpty());
+        assertGolden(GOLDEN.resolve("sourcemap").resolve("EquivalenceCase.java.jasyncmap"),
+                r.sourceMap().orElseThrow().toJson());
+    }
+}

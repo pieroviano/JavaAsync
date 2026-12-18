@@ -959,10 +959,8 @@ class EquivalenceTest {
     private static Class<?> asyncClass;
     private static Class<?> referenceClass;
 
-    private static synchronized void compile() throws Exception {
-        if (asyncClass != null) {
-            return;
-        }
+    /** The source of the class that holds all scenarios as async methods. */
+    static String sourceText() {
         StringBuilder source = new StringBuilder(HEADER);
         SCENARIOS.forEach((name, body) -> {
             source.append("    public async CompletableFuture<").append(name.startsWith("void") ? "Void" : "String")
@@ -971,7 +969,14 @@ class EquivalenceTest {
             source.append("    }\n\n");
         });
         source.append("}\n");
-        String text = source.toString();
+        return source.toString();
+    }
+
+    private static synchronized void compile() throws Exception {
+        if (asyncClass != null) {
+            return;
+        }
+        String text = sourceText();
         Class<?> async = Transpile.load("t.Case", text);
         referenceClass = JavacHarness.compile(Map.of("t/Case.java", reference(text), "t/Ref.java", REF))
                 .loadClass("t.Case");

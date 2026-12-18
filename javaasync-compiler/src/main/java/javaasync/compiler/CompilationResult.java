@@ -11,12 +11,19 @@ import java.util.Optional;
  *                    derived from the package declaration and the input file name
  * @param javaSource  the generated Java source; empty when there are errors
  * @param diagnostics all diagnostics, in source order
+ * @param sourceMap   which source line each line of {@code javaSource} comes from; present exactly when
+ *                    {@code javaSource} is
  */
 public record CompilationResult(SourceFile source, String outputPath, Optional<String> javaSource,
-                                List<Diagnostic> diagnostics) {
+                                List<Diagnostic> diagnostics, Optional<SourceMap> sourceMap) {
 
     public CompilationResult {
         diagnostics = List.copyOf(diagnostics);
+    }
+
+    public CompilationResult(SourceFile source, String outputPath, Optional<String> javaSource,
+                             List<Diagnostic> diagnostics) {
+        this(source, outputPath, javaSource, diagnostics, Optional.empty());
     }
 
     public boolean hasErrors() {

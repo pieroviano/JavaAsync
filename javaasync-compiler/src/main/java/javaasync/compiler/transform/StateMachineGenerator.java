@@ -92,6 +92,13 @@ public final class StateMachineGenerator {
         int handler;
         int line = -1;
         final StringBuilder code = new StringBuilder();
+        /** The source line of each line of {@code code}. */
+        final List<Integer> sourceLines = new ArrayList<>();
+
+        void addLine(String text, String nl, int sourceLine) {
+            code.append(text).append(nl);
+            sourceLines.add(sourceLine);
+        }
 
         State(int id, int handler) {
             this.ids.add(id);
@@ -115,6 +122,8 @@ public final class StateMachineGenerator {
     private final Map<Integer, List<Replacement>> replacements = new HashMap<>();
 
     private final List<String> fields = new ArrayList<>();
+    private final List<Integer> fieldLines = new ArrayList<>(); // the source line of each field
+    private final List<Integer> constantLines = new ArrayList<>();
     private final Set<String> fieldNames = new HashSet<>();
     private final Map<Integer, String> hoisted = new HashMap<>();
     private final Map<Integer, String> hoistedTypes = new HashMap<>();
@@ -143,6 +152,7 @@ public final class StateMachineGenerator {
     private boolean terminated = true;
     private String from = "";
     private int sourceLine = -1;
+    private int sourceEndLine = -1;
 
     private StateMachineGenerator(ParsedUnit unit, AsyncMethod method, SemanticModel model) {
         this.unit = unit;
@@ -156,17 +166,32 @@ public final class StateMachineGenerator {
     /** Records the edits for {@code method} in the default program of {@code rewriter}; returns any errors. */
     public static List<Diagnostic> transform(ParsedUnit unit, AsyncMethod method, SemanticModel model,
                                              TokenStreamRewriter rewriter) {
+        return transform(unit, method, model, rewriter, null);
+    }
+
+    /**
+     * Like {@link #transform(ParsedUnit, AsyncMethod, SemanticModel, TokenStreamRewriter)}, and records the source
+     * lines of the generated code in {@code recorder}, which the text of the rewriter must then be passed through.
+     */
+    public static List<Diagnostic> transform(ParsedUnit unit, AsyncMethod method, SemanticModel model,
+                                             TokenStreamRewriter rewriter, SourceMapRecorder recorder) {
         StateMachineGenerator g = new StateMachineGenerator(unit, method, model);
-        String body = g.generate();
+        Body body = g.generate();
         if (g.diagnostics.isEmpty()) {
             for (Token async : method.asyncModifiers()) {
                 rewriter.delete(async);
                 Token next = unit.tokens().get(async.getTokenIndex() + 1);
                 if (next.getType() == JavaAsyncLexer.WS) {
-                    rewriter.delete(next);
+                    long breaks = next.getText().chars().filter(c -> c == '\n').count();
+                    if (recorder != null && breaks > 0) {
+                        rewriter.replace(next, recorder.removedLines((int) breaks));
+                    } else {
+                        rewriter.delete(next);
+                    }
                 }
             }
-            rewriter.replace(method.body().getStart(), method.body().getStop(), body);
+            rewriter.replace(method.body().getStart(), method.body().getStop(), recorder == null ? body.text()
+                    : recorder.wrap(body, method.body().getStop().getLine()));
         }
         return g.diagnostics;
     }
@@ -174,7 +199,7 @@ public final class StateMachineGenerator {
     // ---------------------------------------------------------------------------------------------------------
     // Driver
 
-    private String generate() {
+    private Body generate() {
         for (AwaitExpressionContext a : method.awaits()) {
             awaitRanges.add(new int[] {a.getStart().getTokenIndex(), a.getStop().getTokenIndex()});
         }
@@ -204,63 +229,108 @@ public final class StateMachineGenerator {
         return assemble(parameterNames);
     }
 
-    private String assemble(List<String> parameterNames) {
+    /** The text of a replaced method body, and the source line of each of its lines. */
+    record Body(String text, List<Integer> sourceLines) {
+    }
+
+    /** Lines of the new method body, each with the source line it comes from. */
+    private final class BodyLines {
+        private final StringBuilder text = new StringBuilder();
+        private final List<Integer> sources = new ArrayList<>();
+        private final int scaffolding = method.name().getLine();
+
+        /** Generated code, which belongs to the method as a whole. */
+        void add(String line) {
+            add(line, scaffolding);
+        }
+
+        void add(String line, int sourceLine) {
+            text.append(line);
+            for (int i = line.indexOf('\n'); i >= 0; i = line.indexOf('\n', i + 1)) {
+                sources.add(sourceLine); // a line of text that contains line breaks
+            }
+            sources.add(sourceLine);
+        }
+
+        /** Ends the line. */
+        void end() {
+            text.append(nl);
+        }
+
+        void line(String line, int sourceLine) {
+            add(line, sourceLine);
+            end();
+        }
+
+        void line(String line) {
+            add(line);
+            end();
+        }
+    }
+
+    private Body assemble(List<String> parameterNames) {
         String base = indentationOf(method.declaration().getStart());
         String i1 = base + INDENT;
         String i2 = i1 + INDENT;
         String i3 = i2 + INDENT;
         String i4 = i3 + INDENT;
         String i5 = i4 + INDENT;
-        StringBuilder b = new StringBuilder();
-        b.append('{').append(nl);
-        b.append(i1).append("// JavaAsync: state machine for async method '").append(method.name().getText())
-                .append("'. Variables used across 'await' are fields of $Frame.").append(nl);
-        for (String c : constantDeclarations) {
-            b.append(i1).append(c.replace(VERBATIM_LINE, "")).append(nl);
+        BodyLines b = new BodyLines();
+        b.line("{");
+        b.line(i1 + "// JavaAsync: state machine for async method '" + method.name().getText()
+                + "'. Variables used across 'await' are fields of $Frame.");
+        for (int i = 0; i < constantDeclarations.size(); i++) {
+            String c = constantDeclarations.get(i);
+            b.line(i1 + c.replace(VERBATIM_LINE, ""), constantLines.get(i));
         }
-        b.append(i1).append("final class $Frame {").append(nl);
-        b.append(i2).append("int $state;").append(nl);
-        b.append(i2).append("java.lang.Runnable $step;").append(nl);
-        b.append(i2).append("java.lang.Throwable $error;").append(nl);
+        b.line(i1 + "final class $Frame {");
+        b.line(i2 + "int $state;");
+        b.line(i2 + "java.lang.Runnable $step;");
+        b.line(i2 + "java.lang.Throwable $error;");
         if (usesHandlers) {
-            b.append(i2).append("java.lang.Throwable $exception;").append(nl);
+            b.line(i2 + "java.lang.Throwable $exception;");
         }
         if (returnLabel >= 0 && !method.voidResult()) {
-            b.append(i2).append(method.resultType()).append(" $retval;").append(nl);
+            b.line(i2 + method.resultType() + " $retval;");
         }
-        for (String f : fields) {
-            b.append(i2).append(f).append(nl);
+        for (int i = 0; i < fields.size(); i++) {
+            b.line(i2 + fields.get(i), fieldLines.get(i));
         }
-        b.append(i1).append('}').append(nl);
-        b.append(i1).append("final $Frame $frame = new $Frame();").append(nl);
+        b.line(i1 + "}");
+        b.line(i1 + "final $Frame $frame = new $Frame();");
         for (String p : parameterNames) {
-            b.append(i1).append("$frame.").append(p).append(" = ").append(p).append(';').append(nl);
+            b.line(i1 + "$frame." + p + " = " + p + ';');
         }
-        b.append(i1).append("final java.util.concurrent.CompletableFuture<").append(method.resultType())
-                .append("> $result = new java.util.concurrent.CompletableFuture<>();").append(nl);
-        b.append(i1).append("$frame.$step = () -> {").append(nl);
-        b.append(i2).append("$machine:").append(nl);
-        b.append(i2).append("for (;;) {").append(nl);
-        b.append(i3).append("try {").append(nl);
-        b.append(i4).append("switch ($frame.$state) {").append(nl);
+        b.line(i1 + "final java.util.concurrent.CompletableFuture<" + method.resultType()
+                + "> $result = new java.util.concurrent.CompletableFuture<>();");
+        b.line(i1 + "$frame.$step = () -> {");
+        b.line(i2 + "$machine:");
+        b.line(i2 + "for (;;) {");
+        b.line(i3 + "try {");
+        b.line(i4 + "switch ($frame.$state) {");
         List<State> all = new ArrayList<>(states);
         all.addAll(deferred);
         for (State s : all) {
-            b.append(i5);
+            StringBuilder head = new StringBuilder(i5);
             for (int i = 0; i < s.ids.size(); i++) {
-                b.append(i == 0 ? "" : " ").append("case ").append(s.ids.get(i)).append(':');
+                head.append(i == 0 ? "" : " ").append("case ").append(s.ids.get(i)).append(':');
             }
-            b.append(" {");
+            head.append(" {");
             if (s.line > 0) {
-                b.append(" // line ").append(s.line);
+                head.append(" // line ").append(s.line);
             }
-            b.append(nl).append(s.code).append(i5).append('}').append(nl);
+            int headLine = s.line > 0 ? s.line : b.scaffolding;
+            b.line(head.toString(), headLine);
+            for (int i = 0; i < s.sourceLines.size(); i++) {
+                b.sources.add(s.sourceLines.get(i));
+            }
+            b.text.append(s.code);
+            b.line(i5 + "}", s.sourceLines.isEmpty() ? headLine : s.sourceLines.get(s.sourceLines.size() - 1));
         }
-        b.append(i5).append("default:").append(nl);
-        b.append(i5).append(INDENT)
-                .append("throw new java.lang.IllegalStateException(\"Invalid state \" + $frame.$state);").append(nl);
-        b.append(i4).append('}').append(nl);
-        b.append(i3).append("} catch (java.lang.Throwable $t) {").append(nl);
+        b.line(i5 + "default:");
+        b.line(i5 + INDENT + "throw new java.lang.IllegalStateException(\"Invalid state \" + $frame.$state);");
+        b.line(i4 + "}");
+        b.line(i3 + "} catch (java.lang.Throwable $t) {");
         Map<Integer, List<Integer>> byHandler = new TreeMap<>();
         for (State s : all) {
             if (s.handler >= 0) {
@@ -268,26 +338,27 @@ public final class StateMachineGenerator {
             }
         }
         if (!byHandler.isEmpty()) {
-            b.append(i4).append("switch ($frame.$state) {").append(nl);
+            b.line(i4 + "switch ($frame.$state) {");
             for (Map.Entry<Integer, List<Integer>> e : byHandler.entrySet()) {
                 for (int id : e.getValue()) {
-                    b.append(i5).append("case ").append(id).append(':').append(nl);
+                    b.line(i5 + "case " + id + ':');
                 }
-                b.append(i5).append(INDENT).append("$frame.$exception = $t;").append(nl);
-                b.append(i5).append(INDENT).append("$frame.$state = ").append(e.getKey()).append(';').append(nl);
-                b.append(i5).append(INDENT).append("continue $machine;").append(nl);
+                b.line(i5 + INDENT + "$frame.$exception = $t;");
+                b.line(i5 + INDENT + "$frame.$state = " + e.getKey() + ';');
+                b.line(i5 + INDENT + "continue $machine;");
             }
-            b.append(i4).append('}').append(nl);
+            b.line(i4 + '}');
         }
-        b.append(i4).append("$result.completeExceptionally($t);").append(nl);
-        b.append(i4).append("return;").append(nl);
-        b.append(i3).append('}').append(nl);
-        b.append(i2).append('}').append(nl);
-        b.append(i1).append("};").append(nl);
-        b.append(i1).append("$frame.$step.run();").append(nl);
-        b.append(i1).append("return $result;").append(nl);
-        b.append(base).append('}');
-        return b.toString();
+        b.line(i4 + "$result.completeExceptionally($t);");
+        b.line(i4 + "return;");
+        b.line(i3 + '}');
+        b.line(i2 + '}');
+        b.line(i1 + "};");
+        b.line(i1 + "$frame.$step.run();");
+        b.line(i1 + "return $result;");
+        // The last line continues the source line of the method's closing brace.
+        b.add(base + '}', method.body().getStop().getLine());
+        return new Body(b.text.toString(), b.sources);
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -302,8 +373,10 @@ public final class StateMachineGenerator {
     private void blockStatement(BlockStatementContext s) {
         String savedFrom = from;
         int savedLine = sourceLine;
+        int savedEndLine = sourceEndLine;
         from = indentationOf(s.getStart());
         sourceLine = s.getStart().getLine();
+        sourceEndLine = s.getStop().getLine();
         try {
             appendLeadingComments(s);
             if (s.localVariableDeclaration() != null) {
@@ -317,6 +390,7 @@ public final class StateMachineGenerator {
         } finally {
             from = savedFrom;
             sourceLine = savedLine;
+            sourceEndLine = savedEndLine;
         }
     }
 
@@ -494,6 +568,7 @@ public final class StateMachineGenerator {
             local = v.name() + "$k" + n;
         }
         constants.put(v.id(), local);
+        constantLines.add(name.getLine());
         constantDeclarations.add("final " + (type != null ? type : v.type().orElseThrow()) + " " + local + " = "
                 + render(initializer) + ";");
         return true;
@@ -1359,6 +1434,7 @@ public final class StateMachineGenerator {
         }
         fieldNames.add(fieldName);
         fields.add(type + " " + fieldName + ";");
+        fieldLines.add(name.getLine());
         hoisted.put(v.id(), fieldName);
         hoistedTypes.put(v.id(), type);
         return "$frame." + fieldName;
@@ -1367,6 +1443,7 @@ public final class StateMachineGenerator {
     private String field(String name, String type) {
         fieldNames.add(name);
         fields.add(type + " " + name + ";");
+        fieldLines.add(mappedLine(0));
         return "$frame." + name;
     }
 
@@ -1822,7 +1899,7 @@ public final class StateMachineGenerator {
     private int deferredState(String code) {
         State s = new State(label(), -1);
         for (String l : code.split("\n", -1)) {
-            s.code.append(stateIndent).append(l).append(nl);
+            s.addLine(stateIndent + l, nl, mappedLine(0));
         }
         deferred.add(s);
         return s.ids.get(0);
@@ -1855,25 +1932,32 @@ public final class StateMachineGenerator {
             current.line = sourceLine;
         }
         for (String d : pendingSnapshots) {
-            current.code.append(stateIndent).append(d).append(nl);
+            current.addLine(stateIndent + d, nl, mappedLine(0));
         }
         pendingSnapshots.clear();
         String[] lines = text.split("\r?\n", -1);
         for (int i = 0; i < lines.length; i++) {
             String l = lines[i];
             if (l.startsWith(VERBATIM_LINE)) {
-                current.code.append(l.substring(VERBATIM_LINE.length())).append(nl);
+                current.addLine(l.substring(VERBATIM_LINE.length()), nl, mappedLine(source ? i : 0));
                 continue;
             }
             if (i > 0 && source) {
                 l = l.startsWith(from) ? l.substring(from.length()) : l.stripLeading();
             }
-            if (l.isBlank()) {
-                current.code.append(nl);
-            } else {
-                current.code.append(stateIndent).append(l).append(nl);
-            }
+            current.addLine(l.isBlank() ? "" : stateIndent + l, nl, mappedLine(source ? i : 0));
         }
+    }
+
+    /**
+     * The source line for line {@code i} of an emitted text: the line of the statement being lowered, advanced for
+     * the continuation lines of copied source text, never beyond the end of the statement.
+     */
+    private int mappedLine(int i) {
+        if (sourceLine < 1) {
+            return method.body().getStop().getLine();
+        }
+        return Math.min(sourceLine + i, Math.max(sourceLine, sourceEndLine));
     }
 
     private void appendLeadingComments(BlockStatementContext s) {

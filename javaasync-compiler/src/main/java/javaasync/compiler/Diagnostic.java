@@ -25,6 +25,15 @@ public record Diagnostic(Severity severity, DiagnosticCode code, String source, 
         return severity == Severity.ERROR;
     }
 
+    /** One JSON object with the keys source, line, column, severity, code and message. */
+    public String toJson() {
+        StringBuilder sb = new StringBuilder("{\"source\":");
+        Json.quote(sb, source).append(",\"line\":").append(line).append(",\"column\":").append(column);
+        sb.append(",\"severity\":\"").append(severity.name().toLowerCase()).append("\",\"code\":\"")
+                .append(code.id()).append("\",\"message\":");
+        return Json.quote(sb, message).append('}').toString();
+    }
+
     @Override
     public String toString() {
         return source + ":" + line + ":" + column + ": " + severity.name().toLowerCase() + ": "
