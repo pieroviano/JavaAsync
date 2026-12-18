@@ -483,31 +483,101 @@ Done as follows (details):
 
 All of these use the desugared view and javac, with positions mapped by `OffsetMap`.
 
--   [ ] Hover: the element signature and Javadoc (`Elements.getDocComment` for sources;
+-   [x] Hover: the element signature and Javadoc (`Elements.getDocComment` for sources;
     none for binaries in v1). On `await e`, show the awaited type
     `CompletionStage<T> → T`.
--   [ ] Completion:
+    -   Done as planned. The hover on the `await` keyword shows `CompletableFuture<String> → String` (the real
+        operand type, not always `CompletionStage`); elsewhere it shows the declaration, the declaring type and the
+        Javadoc (`{@code}`, `{@link}` and the block tags are turned into Markdown), and for an expression without
+        a name its type. Types are shown without package names.
+-   [x] Completion:
     -   identifiers in scope: locals, parameters, fields, methods, and types from imports;
     -   members after `.` (`Elements.getAllMembers` of the receiver type, filtered by accessibility);
     -   the keywords `async` and `await`, only where they are legal (await only inside an async method body);
     -   auto-import of types from the classpath index, which comes later.
--   [ ] Signature help for method calls.
--   [ ] Go to definition:
+    -   How it works: the document is analyzed again with the word at the cursor replaced by a name
+        (`__jacursor__`), so that `list.` parses; if that still does not parse, the same with `;`, `()` or `();`
+        added (ordered by what follows the cursor). The answer is read from the javac tree of that copy, which is
+        thrown away. Only the method that holds the cursor is attributed; the bodies of all other methods (and of
+        the other documents) are replaced by a stub, so the cost does not grow with the file.
+    -   Types offered in a scope: the package of the file, `java.lang` and the imports (also `import p.*`). Types
+        of the class path that are not imported are not offered (needs the class-path index; Phase 6, with the
+        auto-import).
+    -   Limit: if the method that holds the cursor has other syntax errors, there is nothing to offer (an async
+        method with syntax errors is replaced by a stub in the analysis, as in Phase 1). Plain Java methods are
+        more tolerant.
+    -   `await` is offered in the body of an async method, `async` where members are declared; Java keywords by
+        context (statement or member).
+-   [x] Signature help for method calls.
+    -   Works for methods and constructors, in complete and unfinished calls (`f(a, `); it lists all overloads
+        with the resolved one (or the first that fits) active, and the argument at the cursor. Trigger
+        characters `(` and `,`.
+-   [x] Go to definition:
     -   within the file;
     -   into other `.jasync` and `.java` sources on the source path;
     -   into binaries in phase 6.
--   [ ] Document symbols / outline, folding ranges, document highlights.
--   [ ] Semantic tokens, so `async`/`await` and locals color consistently with Java's
+    -   `.java` files are found by the name of the type in the Java source folders of the project (by default
+        `src/main/java` and `src/test/java`; the extension sends the folders of redhat.java in
+        `ProjectConfig.javaSourceRoots`), then the member is located by a light scanner, not a parser:
+        methods by name and parameter count, fields, enum constants, nested types. Binaries (jars, the JDK) have
+        no answer yet.
+-   [x] Document symbols / outline, folding ranges, document highlights.
+    -   Folding ranges are computed from the text, so they work while the code has errors. Symbols and highlights
+        need the analysis; highlights are not offered inside a method that has syntax errors.
+-   [x] Semantic tokens, so `async`/`await` and locals color consistently with Java's
     semantic highlighting.
--   [ ] Quick fixes for common JA codes, for example:
+    -   Types: namespace, class, interface, enum, enumMember, typeParameter, parameter, variable, property,
+        method, keyword. Modifiers: declaration, static, readonly, deprecated and `async` (a new one, declared in
+        `semanticTokenModifiers`, for methods that are declared `async`, also at their calls).
+-   [x] Quick fixes for common JA codes, for example:
     -   "make this method async";
     -   "change return type to `CompletableFuture<T>`";
     -   "move `await` out of this construct" (refer to the spec).
--   [ ] Rename of locals and parameters within a `.jasync` file.
+    -   Done: Change the return type to `CompletableFuture<T>` (JA1004, boxes primitives, `void` becomes `Void`,
+        converts `CompletionStage`/`Future`, adds the import); Remove `async` (JA1001, JA1002, JA1003); Remove
+        `synchronized` (JA1006); Remove the `throws` clause (JA1005); Add `await` (JA0002 "incompatible types:
+        CompletableFuture<..> cannot be converted", in an async body, with parentheses where needed); Import a
+        JDK type (JA0002 "cannot find symbol", for about 20 common names); Make the method async (where `await`
+        is used in a method that is not async: adds `async`, wraps the return type, adds the import).
+    -   Not done: "move `await` out of this construct" (JA1009, JA1010). There is no automatic edit that keeps the
+        meaning; the diagnostic links to the specification.
+-   [x] Rename of locals and parameters within a `.jasync` file.
+    -   `prepareRename` refuses everything else, names that are not identifiers or are keywords, `async`,
+        `await`, `var`, names that start with `$` (JA1011), and names that are already declared where the variable
+        is used. It does not check that the new name hides a field that the code uses in the scope of the variable.
 
 Done when: the user can write a non-trivial `.jasync` method without looking at Java
 files for names or types. The latency budget is met: under 150 ms at the 95th
 percentile for completion and under 500 ms for diagnostics on a 500-line file.
+
+-   **Latency** (`LatencyTest`; a 565-line file with 38 async methods against a class path of the 30 jars of the
+    server, JDK 25, a Windows laptop with other work running, 25 requests after 3 warm-up ones, over real
+    JSON-RPC, each request right after an edit; two runs):
+
+    | Request | p50 | p95 |
+    |---|---|---|
+    | completion after `.` | 85-113 ms | 152-190 ms |
+    | completion of a name | 72-75 ms | 96-216 ms |
+    | signature help | 40-45 ms | 58-60 ms |
+    | hover right after an edit (full analysis) | 73-76 ms | 85-93 ms |
+    | hover, go to definition after the diagnostics (the analysis is reused) | 1 ms | 2-4 ms |
+    | semantic tokens | 21-29 ms | 32-105 ms |
+    | diagnostics, after the debounce | about 96 ms | not measured per request |
+
+    The budget is met for diagnostics (500 ms) and at the median for completion; at the 95th percentile
+    completion is at the limit (150 ms) and exceeded in some runs by a few tens of milliseconds, on this noisy
+    machine. Not measured: a file that uses large libraries (Spring Boot, S4), Linux and macOS.
+    What made the difference: ANTLR with SLL prediction first (the parse of 565 lines went from about 70 to 8 ms),
+    and analyzing only the method with the cursor for completion and signatures (about 40 ms instead of 100).
+    A request that arrives while the diagnostics of the previous edit are running waits for them (one compiler
+    thread), up to the analysis time.
+-   **Not done in this phase:** completion of members of a method that has other syntax errors, of types of the
+    class path that are not imported, and of static imports; go to definition into jars and the JDK; rename of
+    fields, methods and types (and across files); quick fixes for JA1007-JA1011 and JA9xxx; `textDocument/formatting`
+    and `inlayHint`. The JA9xxx restrictions are still only reported on save.
+-   **Tests:** `EditorFeaturesTest` (20, compiler API, with `|` markers), `FeaturesTest` (30, over JSON-RPC: every
+    request, with refusals), `LatencyTest`, and one more integration test in VS Code 1.148 (hover, symbols,
+    definition, highlights, tokens, rename and completion through the `vscode.execute*Provider` commands).
 
 ### Phase 5 --- Debugging in `.jasync` sources
 

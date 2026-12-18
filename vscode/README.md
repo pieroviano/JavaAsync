@@ -12,6 +12,16 @@ Edit `.jasync` files (Java with `async`/`await`) in VS Code, next to `.java` fil
   The Java of a file with errors is not touched: Java files see the last good version.
 - Generated files are read-only (`files.readonlyInclude`) and carry a "Generated from X.jasync" banner (a
   CodeLens) that opens the source at the matching line.
+- **Language features** inside `.jasync` files, computed with javac on the Java that each file stands for:
+  - hover (signature, Javadoc; on `await`, the awaited type `CompletableFuture<String> ? String`);
+  - completion of names in scope, members after `.`, and `async`/`await` where they are legal, and signature help;
+  - go to definition (in the file, in other `.jasync` files and in the `.java` sources of the project; not yet
+    into jars or the JDK), outline, folding, highlights of a name, semantic highlighting (also marks `async` methods);
+  - quick fixes: change the return type to `CompletableFuture<T>`, add `await`, make a method async, remove
+    `async` / `synchronized` / `throws`, import a JDK type;
+  - rename of local variables and parameters.
+  Completion needs the method around the cursor to be free of other syntax errors. Types of the class path that are
+  not imported are not offered yet.
 - Commands (category `JavaAsync`): **Show Generated Java** (beside the source, cursor kept in step),
   **Regenerate All**, **Restart Language Server**, **Show Output**.
 
