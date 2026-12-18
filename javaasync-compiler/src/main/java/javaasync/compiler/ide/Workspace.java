@@ -150,10 +150,20 @@ public final class Workspace implements AutoCloseable {
             Throwable failure = target.failure();
             if (targetUnit != null) {
                 session = EditorSession.analyze(units, fileManager());
-                problems.addAll(session.problems(targetUnit));
                 if (session.failure().isPresent()) {
                     failure = session.failure().get();
+                    // javac can fail on the trees of incomplete code: try again with the documents that parse.
+                    List<EditorSession.Unit> clean = units.stream()
+                            .filter(u -> u.parsed().syntaxErrors().isEmpty()).toList();
+                    if (clean.size() < units.size()) {
+                        EditorSession retry = EditorSession.analyze(clean, fileManager());
+                        if (retry.failure().isEmpty() && clean.contains(targetUnit)) {
+                            session = retry;
+                            failure = null;
+                        }
+                    }
                 }
+                problems.addAll(session.problems(targetUnit));
             }
             problems.sort(Comparator.comparingInt((Problem p) -> p.range().start())
                     .thenComparingInt(p -> p.range().end()));

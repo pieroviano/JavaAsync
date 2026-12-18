@@ -112,7 +112,11 @@ class FuzzTest {
         } catch (RuntimeException | StackOverflowError e) {
             throw new AssertionError("analyze threw for " + what, e);
         }
-        assertTrue(a.failure().isEmpty(), "analysis failed for " + what + ": " + a.failure().orElse(null));
+        boolean syntaxErrors = a.problems().stream().anyMatch(p -> p.diagnostic().code() == DiagnosticCode.SYNTAX);
+        if (a.failure().isPresent() && !syntaxErrors) {
+            // javac itself may fail on the trees of incomplete code; on valid syntax it must not.
+            throw new AssertionError("analysis failed for " + what, a.failure().get());
+        }
         for (Problem p : a.problems()) {
             assertTrue(p.range().end() <= text.length(), "range outside the text: " + p + " for " + what);
         }

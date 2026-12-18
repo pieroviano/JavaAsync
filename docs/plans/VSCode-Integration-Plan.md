@@ -250,29 +250,87 @@ end to end on it (`ToolProvider.getSystemJavaCompiler()` non-null; S4 numbers).
 
 The compiler must serve an editor. A one-shot CLI is not enough.
 
--   [ ] **IDE API** in `javaasync.compiler.ide`, a stable public package:
+-   [x] **IDE API** in `javaasync.compiler.ide`, a stable public package:
     -   `Workspace`: holds the open documents (in memory) and the files on disk, plus the classpath and source path;
     -   `analyze(uri)`: returns diagnostics and a `SemanticModel` handle;
     -   `generate(uri)`: returns the Java text and a source map.
--   [ ] **Error-tolerant analysis**:
+
+    Done as follows (see the Javadoc of `Workspace`, `Analysis`, `Generated`):
+    -   `analyze(uri)` returns an `Analysis`: `problems()` (a `Diagnostic` with a `Range` of source offsets),
+        and the position queries. It is not a `SemanticModel`: that class serves the state-machine generator and
+        only covers async methods, so the handle exposes `elementAt`, `typeAt` and `scopeAt` instead.
+    -   `analyze` reports syntax errors, async/await rule errors and javac errors. It does **not** report the
+        restrictions found while generating (JA9xxx): `generate(uri)` does, and so the extension should call it
+        on save.
+    -   One javac file manager is kept per class path (S4). The URIs of `file:` documents are normalized.
+    -   `generate` compiles all documents together. If another document has errors that this one does not depend
+        on, it still gets its Java; if it needs the broken one, it gets none.
+    -   Documents on disk are the `*.jasync` files under the source roots, re-read when their time or size changes.
+        The workspace does not watch files: the caller sets documents, and each `analyze` rescans the roots.
+-   [x] **Error-tolerant analysis**:
     -   diagnostics for a file with syntax errors come from ANTLR error recovery;
     -   semantic analysis runs on the methods that parsed;
     -   the analysis never throws on incomplete input.
 
     Test with a fuzz-style suite that deletes random tokens from every test case.
--   [ ] **Source map** for the generated code:
+
+    Done as follows:
+    -   A method that has an error, or contains one, is replaced in the desugared view by a stub body
+        (`{ throw new Error(); }`), so that the rest of the file is analyzed; javac then reports against the
+        stub-free parts. javac runs with `-XDshould-stop.ifError=ATTR` so that it attributes after errors (flow analysis, e.g. missing return, is reported only when there are no other errors: with FLOW, javac 17 fails an assertion in `Flow` on the trees of erroneous code). The
+        javac messages for syntax errors are dropped when the ANTLR parser has reported errors in the file.
+    -   Semantic errors that come from a broken part (cascades) are not filtered: they can show up next to the
+        syntax error.
+    -   `AsyncValidator` now tolerates the trees of incomplete code (methods without body or parts).
+    -   javac itself can fail an assertion on the trees of some incomplete code (seen on JDK 17, e.g. "Unexpected tree:
+        switch"). `Workspace.analyze` catches it, retries without the documents that have syntax errors, and
+        otherwise reports `Analysis.failure()` with only the parser problems. On code that parses, a failure is a bug.
+    -   `FuzzTest` deletes, repeats and cuts off random tokens of the examples, the `EquivalenceTest` scenarios
+        and a small file, and checks that nothing throws, that no failure happens on code that parses, and that every
+        problem is inside the text. The default run is short; `-DfuzzRounds=300` (JDK 25) and `-DfuzzRounds=120` (JDK 17) were run once.
+-   [x] **Source map** for the generated code:
     -   every verbatim token keeps its origin offset (`render()` already copies tokens one by one);
     -   synthesized statements map to the source statement they come from;
     -   hoisted variables map to their declarations.
 
     Emit it as a JSON sidecar `Name.java.jasyncmap` and as a JSR-45 SMAP string (stratum `JavaAsync`).
     Golden tests on the existing `EquivalenceTest` cases.
--   [ ] **Positions API** on the desugared view:
+
+    Done as follows (`SourceMap`, `SourceMapRecorder`, `SourceMapTest`):
+    -   The map is **line-based**: for each generated line, the source line (JSR-45 is line-based too). Column
+        and token offsets are not mapped; editing features use the desugared view, which maps exactly. The plan
+        item about tokens keeping their offset is therefore met only at line granularity.
+    -   Every generated line is mapped (S2): copied statements map to their own lines; synthesized lines
+        (await, jumps, state dispatch) to the statement they were made for; `case N: {` and its closing line to
+        that state; hoisted fields and constants to the declaration; the frame, the loop and the catch to the
+        method's name line; the final `}` to the method's closing brace. Lines outside async methods keep their
+        line, shifted by the two header lines (which map to line 1).
+    -   Golden files: `golden/examples/**/*.java.jasyncmap` and `.java.smap` for the examples, and
+        `golden/sourcemap/EquivalenceCase.java.jasyncmap` for all `EquivalenceTest` scenarios, which are
+        compiled as one file (`EquivalenceTest.sourceText()`). `-DupdateGolden=true` rewrites them.
+    -   Properties checked for all of those: all lines mapped, to existing lines, and a generated line that
+        equals a source line occurring once in the source maps to that line.
+    -   The SMAP uses only forms with an increment of 1 (`s:g` and `s,n:g`). Not tested in a debugger here (S2 did
+        that with a hand-written SMAP); injecting it is phase 2 and 5.
+-   [x] **Positions API** on the desugared view:
     -   element at offset, type at offset, scope at offset (`Trees.getScope`);
     -   all reported in source offsets through `OffsetMap`.
--   [ ] **CLI**: add `--source-map` and `--diagnostics=json`, without changing the default output format.
--   [ ] **Generated-file header**: keep the existing comment that names the source. Add a
+
+    Done as follows: `Analysis.elementAt` (name, kind, description, type, range, declaration `Location` in
+    another or the same `.jasync` document), `typeAt` (for `await e` the awaited type, as the range of the whole
+    expression), `scopeAt` (locals and parameters, members of the enclosing classes, enclosing class and method).
+    The helper that stands in for `await` never shows up. Not done: declarations in `.java` files of the
+    project (the workspace only has `.jasync` sources; phase 6).
+-   [x] **CLI**: add `--source-map` and `--diagnostics=json`, without changing the default output format.
+    -   `--source-map` writes `Name.java.jasyncmap` next to each generated file. `--diagnostics=json` prints one
+        JSON document on standard output and nothing on standard error (the "both generate" conflict message stays
+        text, on standard error). The SMAP string is not a CLI output: it needs the source path in the project,
+        so the Maven plugin and the language server get it from `SourceMap.toSmap`.
+-   [x] **Generated-file header**: keep the existing comment that names the source. Add a
     marker the extension can detect (`// @javaasync-generated source=...`).
+    -   The second header line is `// @javaasync-generated source=Name.jasync` (file name only, as in the first
+        line, so that the output does not depend on the directory it was built from). The golden files changed by
+        that line.
 
 Done when: the API is covered by unit tests, and the existing 139 tests still pass on JDK 17/21/25.
 

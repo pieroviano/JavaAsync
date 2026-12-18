@@ -151,9 +151,10 @@ public final class EditorSession {
         sources.add(new Source(Desugarer.HELPER_PATH, Desugarer.HELPER_SOURCE));
 
         DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
-        // Keep attributing after errors: the editor wants every error and every type it can get.
+        // Attribute after errors: the editor wants every attribution error and type it can get. Flow analysis is not run
+        // after errors: javac 17 fails an assertion on the trees of erroneous code there.
         JavacTask task = (JavacTask) javac.getTask(null, files, collector,
-                List.of("-proc:none", "-implicit:none", "-Xlint:none", "-XDshould-stop.ifError=FLOW"), null,
+                List.of("-proc:none", "-implicit:none", "-Xlint:none", "-XDshould-stop.ifError=ATTR"), null,
                 sources);
         Iterable<? extends CompilationUnitTree> parsed = task.parse();
         int syntactic = collector.getDiagnostics().size();

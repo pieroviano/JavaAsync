@@ -59,7 +59,8 @@ This produces the self-contained command-line jar
 ## Usage
 
 ```shell
-java -jar javaasync-compiler-<version>-cli.jar -d <output-dir> [-cp <class-path>] [-encoding <charset>] <file-or-directory>...
+java -jar javaasync-compiler-<version>-cli.jar -d <output-dir> [-cp <class-path>] [-encoding <charset>]
+    [--source-map] [--diagnostics=json] <file-or-directory>...
 ```
 
 - All inputs are compiled together, so they can refer to each other. `-cp` lists
@@ -70,6 +71,13 @@ java -jar javaasync-compiler-<version>-cli.jar -d <output-dir> [-cp <class-path>
   `file:line:column: error: CODE: message` line, followed by the source line and
   a caret.
 - Nothing is written if any file has errors.
+- `--source-map` also writes `<name>.java.jasyncmap` next to each generated file: JSON that
+  gives, for every line of the generated file, the line of the `.jasync` source it comes from
+  (`{"version":1,"source":"Name.jasync","generated":"Name.java","lines":[1,1,2,...]}`, where
+  element `i` of `lines` is for generated line `i + 1`).
+- `--diagnostics=json` prints the diagnostics as one JSON document on standard output
+  (`{"diagnostics":[{"source":...,"line":3,"column":9,"severity":"error","code":"JA1005","message":...}]}`)
+  instead of text on standard error. The default output is unchanged.
 - Exit codes: 0 success, 1 errors in the sources, 2 usage error, 3 I/O error,
   4 internal error (please report it with the input that caused it).
 
@@ -85,7 +93,9 @@ javac -d build/classes $(find build/generated -name '*.java')
 Each async method becomes a state machine inside the same method, with the same
 signature. In stack traces, the body's frames appear as the step lambda of that
 method (`lambda$<method>$N`, in the same class). A generated file
-starts with a comment naming its `.jasync` source. Each state is marked
+starts with a comment naming its `.jasync` source, and the marker line
+`// @javaasync-generated source=<name>.jasync`, which tools use to recognize generated files.
+Each state is marked
 `// line N` and each suspension `// await, line N`, with line numbers referring to
 the source. Local variables are fields of a local class `$Frame`, so a debugger
 shows them as `$frame.name`.

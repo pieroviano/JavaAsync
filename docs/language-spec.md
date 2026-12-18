@@ -214,5 +214,6 @@ for them, as in Java.
 |---|---|
 | JA0001 | Syntax error |
 | JA0002 | Java error reported by `javac` during type attribution |
+| JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
 | JA1001–JA1011 | Async/await rules, sections 3–4 |
 | JA9001, JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9002 and JA9003 are retired) |
