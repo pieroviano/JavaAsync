@@ -1,0 +1,15 @@
+package examples.milestone1;
+
+import java.util.concurrent.CompletableFuture;
+
+/** First milestone of the project plan: one await, one return. loadAsync() completes with "HELLO". */
+public class Example {
+    public async CompletableFuture<String> loadAsync() {
+        String value = await fetchAsync();
+        return value.toUpperCase();
+    }
+
+    private CompletableFuture<String> fetchAsync() {
+        return CompletableFuture.completedFuture("hello");
+    }
+}

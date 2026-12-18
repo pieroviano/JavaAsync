@@ -1,0 +1,256 @@
+package javaasync.compiler.analysis;
+
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import javaasync.compiler.Diagnostic;
+import javaasync.compiler.DiagnosticCode;
+import javaasync.compiler.parse.ParsedUnit;
+import javaasync.grammar.JavaAsyncParser;
+import javaasync.grammar.JavaAsyncParser.ClassBodyDeclarationContext;
+import javaasync.grammar.JavaAsyncParser.InterfaceBodyDeclarationContext;
+import javaasync.grammar.JavaAsyncParser.MethodBodyContext;
+import javaasync.grammar.JavaAsyncParser.ModifierContext;
+import javaasync.grammar.JavaAsyncParser.TypeTypeOrVoidContext;
+import javaasync.grammar.JavaAsyncParserBaseListener;
+import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.RuleContext;
+import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.tree.ParseTree;
+import org.antlr.v4.runtime.tree.ParseTreeWalker;
+import org.antlr.v4.runtime.tree.TerminalNode;
+
+/**
+ * Checks the async/await rules that need no type information: where {@code async} may appear, the declared
+ * return type, {@code return} statements and {@code await} contexts. Rules that need resolved types, such as
+ * whether an awaited expression is a {@code CompletionStage}, belong to the later type-attribution step.
+ */
+public final class AsyncValidator extends JavaAsyncParserBaseListener {
+
+    private static final Set<String> FUTURE_NAMES =
+            Set.of("CompletableFuture", "java.util.concurrent.CompletableFuture");
+    private static final Set<String> VOID_NAMES = Set.of("Void", "java.lang.Void");
+
+    /** The result of validation: the async methods found, and any diagnostics. */
+    public record Result(List<AsyncMethod> methods, List<Diagnostic> diagnostics) {
+    }
+
+    private final ParsedUnit unit;
+    private final List<AsyncMethod> methods = new ArrayList<>();
+    private final Map<MethodBodyContext, AsyncMethod> methodsByBody = new IdentityHashMap<>();
+    private final List<Diagnostic> diagnostics = new ArrayList<>();
+
+    private AsyncValidator(ParsedUnit unit) {
+        this.unit = unit;
+    }
+
+    public static Result validate(ParsedUnit unit) {
+        AsyncValidator v = new AsyncValidator(unit);
+        new ParseTreeWalker().walk(v, unit.tree());
+        return new Result(List.copyOf(v.methods), List.copyOf(v.diagnostics));
+    }
+
+    /** The parts of a method declaration shared by the class and interface forms of the grammar. */
+    private record MethodParts(TypeTypeOrVoidContext returnType, Token name, TerminalNode throwsKeyword,
+                               MethodBodyContext body) {
+    }
+
+    @Override
+    public void enterClassOrInterfaceModifier(JavaAsyncParser.ClassOrInterfaceModifierContext ctx) {
+        if (ctx.ASYNC() != null && methodParts(ownerOf(ctx)) == null) {
+            error(DiagnosticCode.ASYNC_NOT_ON_METHOD, ctx.ASYNC().getSymbol(),
+                    "'async' is only allowed on method declarations");
+        }
+    }
+
+    @Override
+    public void enterClassBodyDeclaration(ClassBodyDeclarationContext ctx) {
+        checkMember(ctx, ctx.modifier());
+    }
+
+    @Override
+    public void enterInterfaceBodyDeclaration(InterfaceBodyDeclarationContext ctx) {
+        checkMember(ctx, ctx.modifier());
+    }
+
+    private void checkMember(ParserRuleContext member, List<ModifierContext> modifiers) {
+        List<Token> asyncTokens = new ArrayList<>();
+        Token synchronizedToken = null;
+        for (ModifierContext m : modifiers) {
+            if (m.classOrInterfaceModifier() != null && m.classOrInterfaceModifier().ASYNC() != null) {
+                asyncTokens.add(m.classOrInterfaceModifier().ASYNC().getSymbol());
+            }
+            if (m.SYNCHRONIZED() != null) {
+                synchronizedToken = m.SYNCHRONIZED().getSymbol();
+            }
+        }
+        MethodParts method = methodParts(member);
+        if (asyncTokens.isEmpty() || method == null) {
+            return; // non-methods are reported by enterClassOrInterfaceModifier
+        }
+        for (Token repeated : asyncTokens.subList(1, asyncTokens.size())) {
+            error(DiagnosticCode.ASYNC_REPEATED, repeated, "repeated modifier 'async'");
+        }
+        if (synchronizedToken != null) {
+            error(DiagnosticCode.ASYNC_SYNCHRONIZED, synchronizedToken,
+                    "an async method cannot be synchronized: the lock would be released at the first await");
+        }
+        if (method.body().block() == null) {
+            error(DiagnosticCode.ASYNC_WITHOUT_BODY, method.name(),
+                    "async method '" + method.name().getText() + "' must have a body");
+        }
+        if (method.throwsKeyword() != null) {
+            error(DiagnosticCode.ASYNC_THROWS_CLAUSE, method.throwsKeyword().getSymbol(),
+                    "an async method reports exceptions through its returned future and cannot declare 'throws'");
+        }
+        JavaAsyncParser.TypeTypeContext result = futureResultType(method.returnType());
+        if (result == null) {
+            error(DiagnosticCode.ASYNC_INVALID_RETURN_TYPE, method.returnType().getStart(),
+                    "async method '" + method.name().getText()
+                            + "' must return CompletableFuture<T> with a non-wildcard type argument, found '"
+                            + sourceText(method.returnType()) + "'");
+            return;
+        }
+        boolean voidResult = VOID_NAMES.contains(textWithout(result, JavaAsyncParser.AnnotationContext.class));
+        AsyncMethod asyncMethod = new AsyncMethod(member, method.name(), sourceText(result), voidResult,
+                method.body());
+        methods.add(asyncMethod);
+        methodsByBody.put(method.body(), asyncMethod);
+    }
+
+    @Override
+    public void enterStatement(JavaAsyncParser.StatementContext ctx) {
+        if (ctx.RETURN() == null) {
+            return;
+        }
+        AsyncMethod method = methodsByBody.get(enclosingMethodBody(ctx));
+        if (method == null) {
+            return;
+        }
+        boolean hasValue = !ctx.expression().isEmpty();
+        if (method.voidResult() && hasValue) {
+            error(DiagnosticCode.RETURN_VALUE_IN_VOID_ASYNC, ctx.RETURN().getSymbol(),
+                    "cannot return a value from async method '" + method.name().getText()
+                            + "', whose result type is Void");
+        } else if (!method.voidResult() && !hasValue) {
+            error(DiagnosticCode.RETURN_WITHOUT_VALUE, ctx.RETURN().getSymbol(),
+                    "async method '" + method.name().getText() + "' must return a value of type "
+                            + method.resultType());
+        }
+    }
+
+    @Override
+    public void enterAwaitExpression(JavaAsyncParser.AwaitExpressionContext ctx) {
+        for (RuleContext c = ctx.parent; c != null && !(c instanceof MethodBodyContext); c = c.parent) {
+            if (c instanceof JavaAsyncParser.LambdaBodyContext) {
+                error(DiagnosticCode.AWAIT_IN_LAMBDA, ctx.AWAIT().getSymbol(),
+                        "'await' cannot be used inside a lambda expression (async lambdas are not supported)");
+                return;
+            }
+            if (c instanceof JavaAsyncParser.StatementContext s && s.SYNCHRONIZED() != null) {
+                error(DiagnosticCode.AWAIT_IN_SYNCHRONIZED, ctx.AWAIT().getSymbol(),
+                        "'await' cannot be used inside a synchronized block");
+                return;
+            }
+        }
+    }
+
+    /** The declaration that a modifier belongs to. */
+    private static ParserRuleContext ownerOf(JavaAsyncParser.ClassOrInterfaceModifierContext modifier) {
+        ParserRuleContext parent = modifier.getParent();
+        return parent instanceof ModifierContext ? parent.getParent() : parent;
+    }
+
+    private static MethodParts methodParts(ParserRuleContext member) {
+        if (member instanceof ClassBodyDeclarationContext c && c.memberDeclaration() != null) {
+            JavaAsyncParser.MemberDeclarationContext m = c.memberDeclaration();
+            JavaAsyncParser.MethodDeclarationContext d = m.methodDeclaration() != null
+                    ? m.methodDeclaration()
+                    : m.genericMethodDeclaration() != null ? m.genericMethodDeclaration().methodDeclaration() : null;
+            return d == null ? null
+                    : new MethodParts(d.typeTypeOrVoid(), d.identifier().getStart(), d.THROWS(), d.methodBody());
+        }
+        if (member instanceof InterfaceBodyDeclarationContext i && i.interfaceMemberDeclaration() != null) {
+            JavaAsyncParser.InterfaceMemberDeclarationContext m = i.interfaceMemberDeclaration();
+            JavaAsyncParser.InterfaceCommonBodyDeclarationContext d = m.interfaceMethodDeclaration() != null
+                    ? m.interfaceMethodDeclaration().interfaceCommonBodyDeclaration()
+                    : m.genericInterfaceMethodDeclaration() != null
+                            ? m.genericInterfaceMethodDeclaration().interfaceCommonBodyDeclaration() : null;
+            return d == null ? null
+                    : new MethodParts(d.typeTypeOrVoid(), d.identifier().getStart(), d.THROWS(), d.methodBody());
+        }
+        return null;
+    }
+
+    /** The {@code T} of a {@code CompletableFuture<T>} return type, or null if the type is anything else. */
+    private static JavaAsyncParser.TypeTypeContext futureResultType(TypeTypeOrVoidContext returnType) {
+        JavaAsyncParser.TypeTypeContext type = returnType.typeType();
+        if (type == null || type.classOrInterfaceType() == null || !type.LBRACK().isEmpty()) {
+            return null;
+        }
+        JavaAsyncParser.ClassTypeContext classType = type.classOrInterfaceType().classType();
+        String name = textWithout(classType, JavaAsyncParser.AnnotationContext.class,
+                JavaAsyncParser.TypeArgumentsContext.class);
+        List<JavaAsyncParser.TypeArgumentsContext> typeArguments = classType.typeArguments();
+        ParseTree last = classType.getChild(classType.getChildCount() - 1);
+        if (!FUTURE_NAMES.contains(name) || typeArguments.size() != 1 || last != typeArguments.get(0)) {
+            return null;
+        }
+        List<JavaAsyncParser.TypeArgumentContext> arguments = typeArguments.get(0).typeArgument();
+        if (arguments.size() != 1 || arguments.get(0).QUESTION() != null) {
+            return null;
+        }
+        return arguments.get(0).typeType();
+    }
+
+    /** The method body that a statement belongs to directly, or null (lambda, constructor, initializer...). */
+    private static MethodBodyContext enclosingMethodBody(ParserRuleContext ctx) {
+        for (RuleContext c = ctx.parent; c != null; c = c.parent) {
+            if (c instanceof MethodBodyContext body) {
+                return body;
+            }
+            if (c instanceof JavaAsyncParser.LambdaBodyContext
+                    || c instanceof ClassBodyDeclarationContext
+                    || c instanceof InterfaceBodyDeclarationContext
+                    || c instanceof JavaAsyncParser.CompactConstructorDeclarationContext) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /** The concatenated token text of {@code tree}, skipping subtrees of the given types. */
+    @SafeVarargs
+    private static String textWithout(ParseTree tree, Class<? extends ParseTree>... skipped) {
+        StringBuilder sb = new StringBuilder();
+        appendText(tree, sb, skipped);
+        return sb.toString();
+    }
+
+    private static void appendText(ParseTree tree, StringBuilder sb, Class<? extends ParseTree>[] skipped) {
+        for (Class<? extends ParseTree> s : skipped) {
+            if (s.isInstance(tree)) {
+                return;
+            }
+        }
+        if (tree instanceof TerminalNode t) {
+            sb.append(t.getText());
+            return;
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            appendText(tree.getChild(i), sb, skipped);
+        }
+    }
+
+    /** The source text of {@code ctx} as written, including whitespace and comments. */
+    private String sourceText(ParserRuleContext ctx) {
+        return unit.tokens().getText(ctx.getStart(), ctx.getStop());
+    }
+
+    private void error(DiagnosticCode code, Token at, String message) {
+        diagnostics.add(Diagnostic.error(code, unit.source().name(), at.getLine(),
+                at.getCharPositionInLine() + 1, message));
+    }
+}
