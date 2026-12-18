@@ -18,6 +18,7 @@ import org.apache.maven.plugins.annotations.Component;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.project.MavenProject;
 import org.sonatype.plexus.build.incremental.BuildContext;
+import org.sonatype.plexus.build.incremental.DefaultBuildContext;
 
 /** Shared by the goals that translate {@code .jasync} files to Java. */
 abstract class AbstractGenerateMojo extends AbstractMojo {
@@ -104,7 +105,11 @@ abstract class AbstractGenerateMojo extends AbstractMojo {
         for (Diagnostic d : outcome.diagnostics()) {
             File file = new File(d.source());
             int severity = d.isError() ? BuildContext.SEVERITY_ERROR : BuildContext.SEVERITY_WARNING;
-            buildContext.addMessage(file, d.line(), d.column(), d.code().id() + ": " + d.message(), severity, null);
+            if (!(buildContext instanceof DefaultBuildContext)) {
+                // The default context only prints the message, which is logged below in the usual format.
+                buildContext.addMessage(file, d.line(), d.column(), d.code().id() + ": " + d.message(), severity,
+                        null);
+            }
             if (d.isError()) {
                 errors++;
                 getLog().error(d.toString());

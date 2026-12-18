@@ -1,0 +1,13 @@
+package demo;
+
+import java.util.concurrent.CompletableFuture;
+
+public class Greeter {
+
+    /** Uses a Java class of the same module that is not compiled yet when this file is translated. */
+    public async CompletableFuture<String> greet(String name) {
+        String greeting = await CompletableFuture.completedFuture(Names.greeting());
+        String later = await CompletableFuture.supplyAsync(() -> "!");
+        return greeting + ", " + name + later;
+    }
+}

@@ -47,7 +47,7 @@ public final class Main {
 
     private static final String USAGE = """
             Usage: javaasync -d <output-dir> [-cp <path>] [-sourcepath <path>] [-encoding <charset>]
- * [--source-map]
+                            [--source-map]
                             [--diagnostics=json] <file-or-directory>...
 
             Translates JavaAsync sources to standard Java sources.

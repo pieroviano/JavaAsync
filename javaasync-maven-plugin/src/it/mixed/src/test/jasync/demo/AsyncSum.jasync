@@ -1,0 +1,12 @@
+package demo;
+
+import java.util.concurrent.CompletableFuture;
+
+public class AsyncSum {
+
+    public async CompletableFuture<Integer> sum(int a, int b) {
+        int x = await CompletableFuture.completedFuture(a);
+        int y = await CompletableFuture.supplyAsync(() -> b);
+        return x + y;
+    }
+}

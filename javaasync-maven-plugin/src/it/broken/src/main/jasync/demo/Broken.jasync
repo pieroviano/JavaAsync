@@ -1,0 +1,11 @@
+package demo;
+
+import java.util.concurrent.CompletableFuture;
+
+public class Broken {
+
+    public CompletableFuture<String> notAsync() {
+        String s = await CompletableFuture.completedFuture("x");
+        return CompletableFuture.completedFuture(s);
+    }
+}
