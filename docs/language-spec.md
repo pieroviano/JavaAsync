@@ -198,7 +198,7 @@ Temporary restrictions, each reported rather than miscompiled:
 |---|---|
 | No `await` in a switch expression, an `assert` statement or a `yield`, and no pattern or `null` labels in a `switch` statement that contains `await` | JA9001 |
 | No local class declarations in a block that contains `await`, and no async method inside another async method's body | JA9004 |
-| Variables and values kept across `await` need a type that can be written in source (not an anonymous class or an intersection type) | JA9005 |
+| Variables and values kept across `await` need a type that can be written in source in the method (not an anonymous class, an intersection type or a class that is not accessible there) | JA9005 |
 | A variable of a record pattern or a `switch` pattern is used only in the statement or expression part that declares it, without `await` in between | JA9006 |
 
 A local constant variable (`final int K = 1;`) stays a constant: it is declared

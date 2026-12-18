@@ -46,6 +46,27 @@ class JavaAsyncCompilerTest {
     }
 
     @Test
+    void valuesOfInaccessibleClassesKeptAcrossAwaitAreReported() {
+        // A private class of another top-level class can be held, but not named, in Example.
+        String text = """
+                import java.util.concurrent.CompletableFuture;
+                class Example {
+                    async CompletableFuture<String> m() {
+                        var s = Other.make();
+                        await CompletableFuture.completedFuture(1);
+                        return String.valueOf(s) + concat(Other.make(), await m());
+                    }
+                    static String concat(Object a, String b) { return a + b; }
+                }
+                class Other {
+                    private static class Secret { }
+                    static Secret make() { return new Secret(); }
+                }
+                """;
+        assertEquals(List.of("JA9005 4:13", "JA9005 6:43"), diagnostics(text));
+    }
+
+    @Test
     void emittedPlainJavaCompilesAndRuns() throws Exception {
         CompilationResult result = compile("""
                 package demo;

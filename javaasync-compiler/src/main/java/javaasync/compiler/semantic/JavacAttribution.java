@@ -9,6 +9,7 @@ import com.sun.source.tree.IfTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.Scope;
 import com.sun.source.tree.StatementTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.tree.TryTree;
@@ -173,6 +174,9 @@ public final class JavacAttribution {
         private final Set<Long> typeNames = new HashSet<>();
         private final Map<Long, Optional<String>> iterableElementTypes = new HashMap<>();
         private final Set<Long> constantNames = new HashSet<>();
+        /** The body of the async method being scanned, where the generated fields and temporaries are declared. */
+        private Scope scope;
+        private final Map<TypeElement, Boolean> accessible = new HashMap<>();
 
         Collector(JavacTask task, CompilationUnitTree cu, Unit unit, OffsetMap map, String derived) {
             this.trees = Trees.instance(task);
@@ -202,6 +206,10 @@ public final class JavacAttribution {
         public Void visitMethod(MethodTree method, Void unused) {
             // The async body block is nested in the desugared try; its original '{' marks the method.
             boolean async = method.getBody() != null && containsAsyncBody(method);
+            if (async && !active()) {
+                scope = trees.getScope(new TreePath(getCurrentPath(), method.getBody()));
+                accessible.clear();
+            }
             inAsync.push(active() || async);
             try {
                 return super.visitMethod(method, unused);
@@ -229,7 +237,7 @@ public final class JavacAttribution {
         public Void scan(Tree tree, Void unused) {
             if (tree instanceof ExpressionTree && active() && getCurrentPath() != null) {
                 TypeMirror type = trees.getTypeMirror(new TreePath(getCurrentPath(), tree));
-                expressionTypes.put(range(tree), type == null ? Optional.empty() : TypePrinter.print(type));
+                expressionTypes.put(range(tree), type == null ? Optional.empty() : print(type));
             }
             return super.scan(tree, unused);
         }
@@ -283,7 +291,7 @@ public final class JavacAttribution {
             if (method != null && method.getSimpleName().contentEquals("await")
                     && method.getEnclosingElement() instanceof TypeElement owner
                     && owner.getQualifiedName().contentEquals(Desugarer.HELPER_CLASS)) {
-                awaitTypes.put(original(invocation), TypePrinter.print(trees.getTypeMirror(getCurrentPath())));
+                awaitTypes.put(original(invocation), print(trees.getTypeMirror(getCurrentPath())));
             }
             return super.visitMethodInvocation(invocation, unused);
         }
@@ -314,14 +322,14 @@ public final class JavacAttribution {
         /** A multi-catch parameter has a union type; its members are those of the least common superclass. */
         private Optional<String> printVariableType(TypeMirror type) {
             if (type.getKind() != TypeKind.UNION) {
-                return TypePrinter.print(type);
+                return print(type);
             }
             List<? extends TypeMirror> alternatives = ((UnionType) type).getAlternatives();
             TypeMirror candidate = alternatives.get(0);
             while (!allSubtypes(alternatives, candidate)) {
                 candidate = types.directSupertypes(candidate).get(0);
             }
-            return TypePrinter.print(candidate);
+            return print(candidate);
         }
 
         private boolean allSubtypes(List<? extends TypeMirror> alternatives, TypeMirror candidate) {
@@ -338,10 +346,10 @@ public final class JavacAttribution {
                     }
                     TypeMirror arg = d.getTypeArguments().get(0);
                     if (arg instanceof WildcardType w) {
-                        return w.getExtendsBound() != null ? TypePrinter.print(w.getExtendsBound())
+                        return w.getExtendsBound() != null ? print(w.getExtendsBound())
                                 : Optional.of("java.lang.Object");
                     }
-                    return TypePrinter.print(arg);
+                    return print(arg);
                 }
                 if (t instanceof TypeVariable v) {
                     pending.add(v.getUpperBound());
@@ -352,6 +360,25 @@ public final class JavacAttribution {
                 }
             }
             return Optional.empty();
+        }
+
+        private Optional<String> print(TypeMirror type) {
+            return TypePrinter.print(type, this::isAccessible);
+        }
+
+        /** Whether the class, and each class that encloses it, can be named in the async method. */
+        private boolean isAccessible(TypeElement type) {
+            if (scope == null) {
+                return true;
+            }
+            return accessible.computeIfAbsent(type, t -> {
+                for (Element e = t; e instanceof TypeElement c; e = e.getEnclosingElement()) {
+                    if (!trees.isAccessible(scope, c)) {
+                        return false;
+                    }
+                }
+                return true;
+            });
         }
 
         private static boolean isConstant(Element element) {

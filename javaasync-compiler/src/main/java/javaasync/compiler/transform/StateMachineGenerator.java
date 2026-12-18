@@ -1883,7 +1883,8 @@ public final class StateMachineGenerator {
 
     private void notDenotable(Token at, String what) {
         error(DiagnosticCode.TYPE_NOT_DENOTABLE, at, what + " has a type that cannot be written in Java source"
-                + " (e.g. an anonymous class); declare it with an explicit type");
+                + " here (e.g. an anonymous class, or a class that is not accessible); declare it with an explicit"
+                + " type");
     }
 
     private void unsupported(Token at, String what) {
