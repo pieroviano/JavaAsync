@@ -6,19 +6,18 @@ import java.util.List;
 import java.util.Optional;
 import javaasync.compiler.analysis.AsyncMethod;
 import javaasync.compiler.analysis.AsyncValidator;
-import javaasync.compiler.analysis.AwaitPlacement;
 import javaasync.compiler.parse.ParsedUnit;
 import javaasync.compiler.semantic.JavacAttribution;
 import javaasync.compiler.semantic.SemanticModel;
-import javaasync.compiler.transform.AsyncMethodTransformer;
+import javaasync.compiler.transform.StateMachineGenerator;
 import javaasync.grammar.JavaAsyncParser;
 import org.antlr.v4.runtime.TokenStreamRewriter;
 
 /**
  * Compiles JavaAsync source files to standard Java source. Stateless and thread-safe.
  *
- * <p>Files are compiled together, so that they can refer to each other. Pipeline: parse, validate, check await
- * placement, attribute types with javac, transform async methods. If any file has errors, no file gets output.
+ * <p>Files are compiled together, so that they can refer to each other. Pipeline: parse, validate, attribute
+ * types with javac, transform async methods into state machines. If any file has errors, no file gets output.
  */
 public final class JavaAsyncCompiler {
 
@@ -47,7 +46,6 @@ public final class JavaAsyncCompiler {
             f.methods = validation.methods();
             if (f.diagnostics.isEmpty()) {
                 for (AsyncMethod m : f.methods) {
-                    f.diagnostics.addAll(AwaitPlacement.check(f.unit.source(), m));
                     if (isNestedInAnotherAsyncMethod(m, f.methods)) {
                         f.diagnostics.add(Diagnostic.error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, f.unit.source().name(),
                                 m.name().getLine(), m.name().getCharPositionInLine() + 1,
@@ -76,7 +74,7 @@ public final class JavaAsyncCompiler {
             FileState f = files.get(i);
             SemanticModel model = attribution.models().get(i);
             for (AsyncMethod m : f.methods) {
-                f.diagnostics.addAll(AsyncMethodTransformer.transform(f.unit, m, model, f.rewriter));
+                f.diagnostics.addAll(StateMachineGenerator.transform(f.unit, m, model, f.rewriter));
             }
         }
         return results(files, f -> f.rewriter.getText());

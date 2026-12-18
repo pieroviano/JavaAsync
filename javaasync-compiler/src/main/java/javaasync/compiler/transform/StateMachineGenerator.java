@@ -1,0 +1,1581 @@
+package javaasync.compiler.transform;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+import javaasync.compiler.Diagnostic;
+import javaasync.compiler.DiagnosticCode;
+import javaasync.compiler.analysis.AsyncMethod;
+import javaasync.compiler.parse.ParsedUnit;
+import javaasync.compiler.semantic.SemanticModel;
+import javaasync.compiler.semantic.SemanticModel.Variable;
+import javaasync.grammar.JavaAsyncLexer;
+import javaasync.grammar.JavaAsyncParser;
+import javaasync.grammar.JavaAsyncParser.AwaitExpressionContext;
+import javaasync.grammar.JavaAsyncParser.BinaryOperatorExpressionContext;
+import javaasync.grammar.JavaAsyncParser.BlockStatementContext;
+import javaasync.grammar.JavaAsyncParser.ExpressionContext;
+import javaasync.grammar.JavaAsyncParser.StatementContext;
+import javax.lang.model.element.ElementKind;
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.TokenStreamRewriter;
+import org.antlr.v4.runtime.tree.ParseTree;
+import org.antlr.v4.runtime.tree.TerminalNode;
+
+/**
+ * Rewrites an async method into a state machine (language spec, sections 5 to 8).
+ *
+ * <p>A local class {@code $Frame} holds the state number, the parameters, the locals of the lowered code and the
+ * temporaries, so they survive suspension. A {@code Runnable} step function runs the body from the current state
+ * inside {@code $machine: for (;;) try { switch (state) ... } catch (Throwable)}:
+ * <ul>
+ *   <li>a statement that contains no {@code await} is copied ({@code verbatim}); statements that do are lowered
+ *       into states, with jumps {@code $frame.$state = N; continue $machine;};</li>
+ *   <li>operands evaluated before an {@code await} are spilled into temporaries, preserving Java's left-to-right
+ *       evaluation; {@code &&}, {@code ||} and {@code ?:} with an {@code await} become control flow;</li>
+ *   <li>each await registers a {@code whenComplete} callback. If the stage is already complete the step continues in
+ *       the same loop (constant stack depth); otherwise it returns and the callback runs the next step;</li>
+ *   <li>every state belongs to a region; the catch clause sends an exception to the region's handler state: a
+ *       catch dispatch, or the entry of a {@code finally} with a pending completion (0 normal, 1 throw, 2 jump);</li>
+ *   <li>{@code return}, {@code break} and {@code continue} that leave a lowered {@code finally} run it first.</li>
+ * </ul>
+ * Lambdas keep the enclosing {@code this}; a lambda or anonymous class that uses a hoisted variable reads a copy
+ * made where it is created, because a frame field is shared by all iterations of a loop.
+ */
+public final class StateMachineGenerator {
+
+    private static final String INDENT = "    ";
+    private static final Set<String> ASSIGNMENT_OPERATORS =
+            Set.of("=", "+=", "-=", "*=", "/=", "&=", "|=", "^=", ">>=", ">>>=", "<<=", "%=");
+    private static final Map<String, String> UNBOXED = Map.of(
+            "java.lang.Boolean", "boolean", "java.lang.Byte", "byte", "java.lang.Short", "short",
+            "java.lang.Character", "char", "java.lang.Integer", "int", "java.lang.Long", "long",
+            "java.lang.Float", "float", "java.lang.Double", "double");
+    private static final Set<String> PRIMITIVES = Set.copyOf(UNBOXED.values());
+    private static final Pattern SYNTHETIC = Pattern.compile("\\$frame\\.\\$[A-Za-z0-9]+");
+    private static final Pattern SIMPLE = Pattern.compile("[A-Za-z0-9_$.]+");
+
+    /** Replaces the tokens up to {@code stop}; {@code self}: also when rendering exactly that range. */
+    private record Replacement(int stop, boolean self, Supplier<String> text) {
+    }
+
+    /** Exceptions in a state of a region go to {@code handler}, or complete the result if it is -1. */
+    private record Region(int handler) {
+    }
+
+    private sealed interface Scope permits JumpScope, FinallyScope {
+    }
+
+    /** A statement that {@code break} or {@code continue} can target; -1 for no continue target. */
+    private record JumpScope(ParserRuleContext target, int breakLabel, int continueLabel) implements Scope {
+    }
+
+    private record FinallyScope(int k, int entry) implements Scope {
+    }
+
+    /** A case of the state switch; more than one label when states without code were merged. */
+    private static final class State {
+        final List<Integer> ids = new ArrayList<>();
+        int handler;
+        int line = -1;
+        final StringBuilder code = new StringBuilder();
+
+        State(int id, int handler) {
+            this.ids.add(id);
+            this.handler = handler;
+        }
+    }
+
+    private final ParsedUnit unit;
+    private final AsyncMethod method;
+    private final SemanticModel model;
+    private final CommonTokenStream tokens;
+    private final String nl;
+    private final String stateIndent;
+    private final List<Diagnostic> diagnostics = new ArrayList<>();
+
+    private final List<int[]> awaitRanges = new ArrayList<>();
+    private final Map<Integer, TerminalNode> terminals = new HashMap<>();
+    private final Set<Integer> assignedVariables = new HashSet<>();
+    private final Map<Integer, List<Replacement>> replacements = new HashMap<>();
+
+    private final List<String> fields = new ArrayList<>();
+    private final Set<String> fieldNames = new HashSet<>();
+    private final Map<Integer, String> hoisted = new HashMap<>();
+    private final Map<Integer, String> hoistedTypes = new HashMap<>();
+    private int temps;
+    private int awaits;
+    private int finallies;
+    private int snapshots;
+    private boolean usesHandlers;
+
+    private final List<State> states = new ArrayList<>();
+    private final List<State> deferred = new ArrayList<>();
+    private final Map<String, Integer> trampolines = new HashMap<>();
+    private final List<Scope> scopes = new ArrayList<>();
+    private final List<String> pendingSnapshots = new ArrayList<>();
+    private final Map<Integer, Integer> renderedBy = new HashMap<>();
+    private int renders;
+    private int labels;
+    private int returnLabel = -1;
+    private Region region = new Region(-1);
+    private State current;
+    private boolean terminated = true;
+    private String from = "";
+    private int sourceLine = -1;
+
+    private StateMachineGenerator(ParsedUnit unit, AsyncMethod method, SemanticModel model) {
+        this.unit = unit;
+        this.method = method;
+        this.model = model;
+        this.tokens = unit.tokens();
+        this.nl = unit.source().text().contains("\r\n") ? "\r\n" : "\n";
+        this.stateIndent = indentationOf(method.declaration().getStart()) + INDENT.repeat(6);
+    }
+
+    /** Records the edits for {@code method} in the default program of {@code rewriter}; returns any errors. */
+    public static List<Diagnostic> transform(ParsedUnit unit, AsyncMethod method, SemanticModel model,
+                                             TokenStreamRewriter rewriter) {
+        StateMachineGenerator g = new StateMachineGenerator(unit, method, model);
+        String body = g.generate();
+        if (g.diagnostics.isEmpty()) {
+            for (Token async : method.asyncModifiers()) {
+                rewriter.delete(async);
+                Token next = unit.tokens().get(async.getTokenIndex() + 1);
+                if (next.getType() == JavaAsyncLexer.WS) {
+                    rewriter.delete(next);
+                }
+            }
+            rewriter.replace(method.body().getStart(), method.body().getStop(), body);
+        }
+        return g.diagnostics;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Driver
+
+    private String generate() {
+        for (AwaitExpressionContext a : method.awaits()) {
+            awaitRanges.add(new int[] {a.getStart().getTokenIndex(), a.getStop().getTokenIndex()});
+        }
+        collectTerminals(method.body());
+        collectAssignedVariables();
+        List<String> parameterNames = hoistParameters();
+        registerJumpRewrites();
+        registerBindingHoists();
+
+        begin(label());
+        blockStatements(method.statements());
+        if (!terminated) {
+            if (method.voidResult()) {
+                gen("$result.complete(null);\nreturn;");
+            } else {
+                gen("throw new java.lang.IllegalStateException(\"Missing return\");");
+            }
+            terminated = true;
+        }
+        if (returnLabel >= 0) {
+            region = new Region(-1);
+            begin(returnLabel);
+            gen("$result.complete(" + (method.voidResult() ? "null" : "$frame.$retval") + ");\nreturn;");
+            terminated = true;
+        }
+        checkUnhoistedBindings();
+        return assemble(parameterNames);
+    }
+
+    private String assemble(List<String> parameterNames) {
+        String base = indentationOf(method.declaration().getStart());
+        String i1 = base + INDENT;
+        String i2 = i1 + INDENT;
+        String i3 = i2 + INDENT;
+        String i4 = i3 + INDENT;
+        String i5 = i4 + INDENT;
+        StringBuilder b = new StringBuilder();
+        b.append('{').append(nl);
+        b.append(i1).append("// JavaAsync: state machine for async method '").append(method.name().getText())
+                .append("'. Variables used across 'await' are fields of $Frame.").append(nl);
+        b.append(i1).append("final class $Frame {").append(nl);
+        b.append(i2).append("int $state;").append(nl);
+        b.append(i2).append("java.lang.Runnable $step;").append(nl);
+        b.append(i2).append("java.lang.Throwable $error;").append(nl);
+        if (usesHandlers) {
+            b.append(i2).append("java.lang.Throwable $exception;").append(nl);
+        }
+        if (returnLabel >= 0 && !method.voidResult()) {
+            b.append(i2).append(method.resultType()).append(" $retval;").append(nl);
+        }
+        for (String f : fields) {
+            b.append(i2).append(f).append(nl);
+        }
+        b.append(i1).append('}').append(nl);
+        b.append(i1).append("final $Frame $frame = new $Frame();").append(nl);
+        for (String p : parameterNames) {
+            b.append(i1).append("$frame.").append(p).append(" = ").append(p).append(';').append(nl);
+        }
+        b.append(i1).append("final java.util.concurrent.CompletableFuture<").append(method.resultType())
+                .append("> $result = new java.util.concurrent.CompletableFuture<>();").append(nl);
+        b.append(i1).append("$frame.$step = () -> {").append(nl);
+        b.append(i2).append("$machine:").append(nl);
+        b.append(i2).append("for (;;) {").append(nl);
+        b.append(i3).append("try {").append(nl);
+        b.append(i4).append("switch ($frame.$state) {").append(nl);
+        List<State> all = new ArrayList<>(states);
+        all.addAll(deferred);
+        for (State s : all) {
+            b.append(i5);
+            for (int i = 0; i < s.ids.size(); i++) {
+                b.append(i == 0 ? "" : " ").append("case ").append(s.ids.get(i)).append(':');
+            }
+            b.append(" {");
+            if (s.line > 0) {
+                b.append(" // line ").append(s.line);
+            }
+            b.append(nl).append(s.code).append(i5).append('}').append(nl);
+        }
+        b.append(i5).append("default:").append(nl);
+        b.append(i5).append(INDENT)
+                .append("throw new java.lang.IllegalStateException(\"Invalid state \" + $frame.$state);").append(nl);
+        b.append(i4).append('}').append(nl);
+        b.append(i3).append("} catch (java.lang.Throwable $t) {").append(nl);
+        Map<Integer, List<Integer>> byHandler = new TreeMap<>();
+        for (State s : all) {
+            if (s.handler >= 0) {
+                byHandler.computeIfAbsent(s.handler, h -> new ArrayList<>()).addAll(s.ids);
+            }
+        }
+        if (!byHandler.isEmpty()) {
+            b.append(i4).append("switch ($frame.$state) {").append(nl);
+            for (Map.Entry<Integer, List<Integer>> e : byHandler.entrySet()) {
+                for (int id : e.getValue()) {
+                    b.append(i5).append("case ").append(id).append(':').append(nl);
+                }
+                b.append(i5).append(INDENT).append("$frame.$exception = $t;").append(nl);
+                b.append(i5).append(INDENT).append("$frame.$state = ").append(e.getKey()).append(';').append(nl);
+                b.append(i5).append(INDENT).append("continue $machine;").append(nl);
+            }
+            b.append(i4).append('}').append(nl);
+        }
+        b.append(i4).append("$result.completeExceptionally($t);").append(nl);
+        b.append(i4).append("return;").append(nl);
+        b.append(i3).append('}').append(nl);
+        b.append(i2).append('}').append(nl);
+        b.append(i1).append("};").append(nl);
+        b.append(i1).append("$frame.$step.run();").append(nl);
+        b.append(i1).append("return $result;").append(nl);
+        b.append(base).append('}');
+        return b.toString();
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Statements
+
+    private void blockStatements(List<BlockStatementContext> statements) {
+        for (BlockStatementContext s : statements) {
+            blockStatement(s);
+        }
+    }
+
+    private void blockStatement(BlockStatementContext s) {
+        String savedFrom = from;
+        int savedLine = sourceLine;
+        from = indentationOf(s.getStart());
+        sourceLine = s.getStart().getLine();
+        try {
+            appendLeadingComments(s);
+            if (s.localVariableDeclaration() != null) {
+                declaration(s.localVariableDeclaration());
+            } else if (s.localTypeDeclaration() != null) {
+                error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, s.getStart(),
+                        "local type declarations in async methods are not supported yet");
+            } else {
+                statement(s.statement());
+            }
+        } finally {
+            from = savedFrom;
+            sourceLine = savedLine;
+        }
+    }
+
+    private void statement(StatementContext s) {
+        if (!containsAwait(s)) {
+            if (s.RETURN() != null) {
+                returnStatement(s.expression().isEmpty() ? null : render(s.expression(0)));
+            } else if (s.BREAK() != null || s.CONTINUE() != null) {
+                String code = jumpTo(resolveTarget(s), s.BREAK() != null);
+                gen(code != null ? code : "throw new java.lang.IllegalStateException(\"Invalid jump\");");
+                terminated = true;
+            } else if (s.THROW() != null) {
+                line(render(s));
+                terminated = true;
+            } else if (s.SEMI() != null && s.getChildCount() == 1) {
+                return;
+            } else {
+                verbatim(s);
+            }
+            return;
+        }
+        if (s.blockLabel != null) {
+            blockStatements(s.blockLabel.blockStatement());
+        } else if (s.IF() != null) {
+            ifStatement(s);
+        } else if (s.WHILE() != null && s.DO() == null) {
+            whileStatement(s);
+        } else if (s.DO() != null) {
+            doStatement(s);
+        } else if (s.FOR() != null) {
+            forStatement(s);
+        } else if (s.TRY() != null) {
+            tryStatement(s);
+        } else if (s.SWITCH() != null) {
+            switchStatement(s);
+        } else if (s.switchExpression() != null) {
+            arrowSwitchStatement(s, s.switchExpression());
+        } else if (s.RETURN() != null) {
+            returnStatement(expr(s.expression(0)));
+        } else if (s.THROW() != null) {
+            line("throw " + expr(s.expression(0)) + ";");
+            terminated = true;
+        } else if (s.statementExpression != null) {
+            expressionStatement(s.statementExpression);
+        } else if (s.identifierLabel != null) {
+            labeledStatement(s);
+        } else {
+            unsupported(firstAwait(s), "'await' inside a '" + s.getStart().getText() + "' statement");
+        }
+    }
+
+    /** A statement without await. Wrapped in {@code if (true)} where it might not complete normally. */
+    private void verbatim(StatementContext s) {
+        String text = render(s);
+        boolean mayNotComplete = s.blockLabel != null || s.WHILE() != null || s.DO() != null || s.FOR() != null
+                || s.TRY() != null || s.SWITCH() != null || s.switchExpression() != null
+                || s.SYNCHRONIZED() != null || s.identifierLabel != null;
+        line(mayNotComplete ? "if (true) " + text : text);
+    }
+
+    private void declaration(JavaAsyncParser.LocalVariableDeclarationContext d) {
+        if (d.VAR() != null) {
+            String field = hoist(d.identifier().getStart(), null);
+            line(field + " = " + expr(d.expression()) + ";");
+            return;
+        }
+        String typeText = plainText(d.typeType());
+        for (JavaAsyncParser.VariableDeclaratorContext v : d.variableDeclarators().variableDeclarator()) {
+            String type = typeText + dims(v.variableDeclaratorId());
+            String field = hoist(v.variableDeclaratorId().identifier().getStart(), type);
+            JavaAsyncParser.VariableInitializerContext init = v.variableInitializer();
+            if (init == null) {
+                continue;
+            }
+            String value = init.arrayInitializer() != null
+                    ? "new " + type + " " + lowerOperands(init.arrayInitializer())
+                    : expr(init.expression());
+            line(field + " = " + value + ";");
+        }
+    }
+
+    private void expressionStatement(ExpressionContext e) {
+        if (e instanceof AwaitExpressionContext a) {
+            expr(a); // the result is not used
+            return;
+        }
+        line(expr(e) + ";");
+    }
+
+    private void returnStatement(String value) {
+        line(returnCode(value, "\n"));
+        terminated = true;
+    }
+
+    /**
+     * Completes the result, or with lowered finally blocks to run first, saves the value and jumps through them to
+     * the state that completes the result.
+     */
+    private String returnCode(String value, String separator) {
+        String v = value == null || method.voidResult() ? "null" : value;
+        List<FinallyScope> crossed = new ArrayList<>();
+        for (int i = scopes.size() - 1; i >= 0; i--) {
+            if (scopes.get(i) instanceof FinallyScope f) {
+                crossed.add(f);
+            }
+        }
+        if (crossed.isEmpty()) {
+            return "$result.complete(" + v + ");" + separator + "return;";
+        }
+        if (returnLabel < 0) {
+            returnLabel = label();
+        }
+        return (method.voidResult() ? "" : "$frame.$retval = " + v + ";" + separator) + routedJump(crossed, returnLabel);
+    }
+
+    private void ifStatement(StatementContext s) {
+        String condition = expr(s.expression(0));
+        boolean hasElse = s.ELSE() != null;
+        int elseLabel = hasElse ? label() : -1;
+        int end = label();
+        line("if (!(" + condition + ")) { " + rawJump(hasElse ? elseLabel : end) + " }");
+        statement(s.statement(0));
+        if (hasElse) {
+            if (!terminated) {
+                jump(end);
+            }
+            begin(elseLabel);
+            statement(s.statement(1));
+        }
+        begin(end);
+    }
+
+    private void whileStatement(StatementContext s) {
+        int condition = label();
+        int end = label();
+        begin(condition);
+        line("if (!(" + expr(s.expression(0)) + ")) { " + rawJump(end) + " }");
+        loopBody(s, s.statement(0), end, condition);
+        if (!terminated) {
+            jump(condition);
+        }
+        begin(end);
+    }
+
+    private void doStatement(StatementContext s) {
+        int body = label();
+        int condition = label();
+        int end = label();
+        begin(body);
+        loopBody(s, s.statement(0), end, condition);
+        begin(condition);
+        line("if (" + expr(s.expression(0)) + ") { " + rawJump(body) + " }");
+        begin(end);
+    }
+
+    private void forStatement(StatementContext s) {
+        JavaAsyncParser.ForControlContext control = s.forControl();
+        if (control.enhancedForControl() != null) {
+            enhancedForStatement(s, control.enhancedForControl());
+            return;
+        }
+        JavaAsyncParser.ForInitContext init = control.forInit();
+        if (init != null) {
+            if (init.localVariableDeclaration() != null) {
+                declaration(init.localVariableDeclaration());
+            } else {
+                for (ExpressionContext e : init.expressionList().expression()) {
+                    expressionStatement(e);
+                }
+            }
+        }
+        int condition = label();
+        int update = label();
+        int end = label();
+        begin(condition);
+        if (control.expression() != null) {
+            line("if (!(" + expr(control.expression()) + ")) { " + rawJump(end) + " }");
+        }
+        loopBody(s, s.statement(0), end, update);
+        begin(update);
+        if (control.forUpdate != null) {
+            for (ExpressionContext e : control.forUpdate.expression()) {
+                expressionStatement(e);
+            }
+        }
+        jump(condition);
+        begin(end);
+    }
+
+    private void enhancedForStatement(StatementContext s, JavaAsyncParser.EnhancedForControlContext control) {
+        Token name = control.variableDeclaratorId().identifier().getStart();
+        String declared = control.VAR() != null ? null
+                : plainText(control.typeType()) + dims(control.variableDeclaratorId());
+        String variable = hoist(name, declared);
+        ExpressionContext iterable = control.expression();
+        String source = expr(iterable);
+        Optional<String> element = model.iterableElementType(iterable);
+        int k = temps++;
+        int condition = label();
+        int end = label();
+        if (element == null) {
+            String array = field("$arr" + k, typeOf(iterable));
+            String index = field("$i" + k, "int");
+            line(array + " = " + source + ";");
+            gen(index + " = 0;");
+            begin(condition);
+            gen("if (" + index + " >= " + array + ".length) { " + rawJump(end) + " }");
+            gen(variable + " = " + array + "[" + index + "++];");
+        } else {
+            String type = element.map(e -> e.equals("java.lang.Object") ? "java.util.Iterator<?>"
+                    : "java.util.Iterator<? extends " + e + ">").orElse(null);
+            if (type == null) {
+                notDenotable(iterable.getStart(), "the element type of this Iterable");
+                type = "java.util.Iterator<?>";
+            }
+            String iterator = field("$it" + k, type);
+            line(iterator + " = " + (SIMPLE.matcher(source).matches() ? source : "(" + source + ")")
+                    + ".iterator();");
+            begin(condition);
+            gen("if (!" + iterator + ".hasNext()) { " + rawJump(end) + " }");
+            gen(variable + " = " + iterator + ".next();");
+        }
+        loopBody(s, s.statement(0), end, condition);
+        if (!terminated) {
+            jump(condition);
+        }
+        begin(end);
+    }
+
+    private void loopBody(StatementContext loop, StatementContext body, int breakLabel, int continueLabel) {
+        scopes.add(new JumpScope(loop, breakLabel, continueLabel));
+        statement(body);
+        scopes.remove(scopes.size() - 1);
+    }
+
+    private void labeledStatement(StatementContext s) {
+        int end = label();
+        scopes.add(new JumpScope(s, end, -1));
+        statement(s.statement(0));
+        scopes.remove(scopes.size() - 1);
+        begin(end);
+    }
+
+    private void switchStatement(StatementContext s) {
+        String selector = expr(s.expression(0));
+        int end = label();
+        StringBuilder dispatch = new StringBuilder("switch (" + selector + ") {\n");
+        boolean hasDefault = false;
+        List<Integer> groupLabels = new ArrayList<>();
+        for (JavaAsyncParser.SwitchBlockStatementGroupContext g : s.switchBlockStatementGroup()) {
+            int group = label();
+            groupLabels.add(group);
+            for (JavaAsyncParser.SwitchLabelContext l : g.switchLabel()) {
+                hasDefault |= switchLabel(dispatch, l);
+            }
+            dispatch.append(INDENT).append(INDENT).append(rawJump(group)).append('\n');
+        }
+        if (!s.switchLabel().isEmpty()) {
+            for (JavaAsyncParser.SwitchLabelContext l : s.switchLabel()) {
+                hasDefault |= switchLabel(dispatch, l);
+            }
+            dispatch.append(INDENT).append(INDENT).append(rawJump(end)).append('\n');
+        }
+        dispatch.append('}');
+        gen(dispatch.toString());
+        if (hasDefault) {
+            terminated = true;
+        } else {
+            jump(end);
+        }
+        scopes.add(new JumpScope(s, end, -1));
+        List<JavaAsyncParser.SwitchBlockStatementGroupContext> groups = s.switchBlockStatementGroup();
+        for (int i = 0; i < groups.size(); i++) {
+            begin(groupLabels.get(i));
+            blockStatements(groups.get(i).blockStatement());
+        }
+        scopes.remove(scopes.size() - 1);
+        begin(end);
+    }
+
+    /** Appends {@code case ...:}; returns whether it is {@code default}. */
+    private boolean switchLabel(StringBuilder dispatch, JavaAsyncParser.SwitchLabelContext l) {
+        if (l.varName != null) {
+            unsupported(l.getStart(), "a pattern label in a switch that contains 'await'");
+        }
+        dispatch.append(INDENT).append(render(l)).append(":\n");
+        return l.DEFAULT() != null;
+    }
+
+    private void arrowSwitchStatement(StatementContext s, JavaAsyncParser.SwitchExpressionContext sw) {
+        String selector = expr(sw.expression());
+        int end = label();
+        StringBuilder dispatch = new StringBuilder("switch (" + selector + ") {\n");
+        boolean hasDefault = false;
+        List<Integer> ruleLabels = new ArrayList<>();
+        for (JavaAsyncParser.SwitchLabeledRuleContext r : sw.switchLabeledRule()) {
+            int rule = label();
+            ruleLabels.add(rule);
+            if (r.NULL_LITERAL() != null || !r.casePattern().isEmpty() || r.guard() != null) {
+                unsupported(r.getStart(), "a pattern or null label in a switch that contains 'await'");
+            }
+            if (r.CASE() != null) {
+                dispatch.append(INDENT).append("case ").append(r.expressionList() == null ? ""
+                        : render(r.expressionList())).append(":\n");
+            } else {
+                dispatch.append(INDENT).append("default:\n");
+                hasDefault = true;
+            }
+            dispatch.append(INDENT).append(INDENT).append(rawJump(rule)).append('\n');
+        }
+        dispatch.append('}');
+        gen(dispatch.toString());
+        if (hasDefault) {
+            terminated = true;
+        } else {
+            jump(end);
+        }
+        scopes.add(new JumpScope(s, end, -1));
+        List<JavaAsyncParser.SwitchLabeledRuleContext> rules = sw.switchLabeledRule();
+        for (int i = 0; i < rules.size(); i++) {
+            JavaAsyncParser.SwitchLabeledRuleContext r = rules.get(i);
+            begin(ruleLabels.get(i));
+            JavaAsyncParser.SwitchRuleOutcomeContext outcome = r.switchRuleOutcome();
+            blockStatements(outcome.block() != null ? outcome.block().blockStatement() : outcome.blockStatement());
+            if (r.ARROW() != null && !terminated) {
+                jump(end);
+            }
+        }
+        scopes.remove(scopes.size() - 1);
+        begin(end);
+    }
+
+    // try statements
+
+    private void tryStatement(StatementContext s) {
+        JavaAsyncParser.ResourceSpecificationContext resources = s.resourceSpecification();
+        Runnable body = resources == null
+                ? () -> blockStatements(s.block().blockStatement())
+                : () -> resources(resources.resources().resource(), 0, s.block());
+        if (s.catchClause().isEmpty() && s.finallyBlock() == null) {
+            body.run();
+        } else {
+            tryCatchFinally(body, s.catchClause(), s.finallyBlock());
+        }
+    }
+
+    private void tryCatchFinally(Runnable body, List<JavaAsyncParser.CatchClauseContext> catches,
+                                 JavaAsyncParser.FinallyBlockContext finallyBlock) {
+        usesHandlers = true;
+        Region outer = region;
+        int after = label();
+        FinallyScope fin = null;
+        int throwToFinally = -1;
+        if (finallyBlock != null) {
+            fin = newFinally();
+            throwToFinally = throwToFinally(fin);
+            scopes.add(fin);
+        }
+        Region catchRegion = fin != null ? new Region(throwToFinally) : outer;
+        int dispatch = catches.isEmpty() ? -1 : label();
+        region = new Region(catches.isEmpty() ? throwToFinally : dispatch);
+        begin(label());
+        body.run();
+        exitNormally(fin, after);
+        if (!catches.isEmpty()) {
+            region = catchRegion;
+            begin(dispatch);
+            gen("java.lang.Throwable $x = $frame.$exception;");
+            List<Integer> catchLabels = new ArrayList<>();
+            for (JavaAsyncParser.CatchClauseContext c : catches) {
+                int handler = label();
+                catchLabels.add(handler);
+                Token name = c.identifier().getStart();
+                String field = hoist(name, null);
+                String type = hoistedTypes.get(model.declaration(name).id());
+                boolean any = type.equals("java.lang.Throwable");
+                List<String> tests = new ArrayList<>();
+                for (JavaAsyncParser.QualifiedNameContext q : c.catchType().qualifiedName()) {
+                    tests.add("$x instanceof " + plainText(q));
+                }
+                gen("if (" + (any ? "true" : String.join(" || ", tests)) + ") { " + field + " = "
+                        + (any ? "$x" : "(" + type + ") $x") + "; " + rawJump(handler) + " }");
+            }
+            gen("throw $x;");
+            terminated = true;
+            for (int i = 0; i < catches.size(); i++) {
+                begin(catchLabels.get(i));
+                blockStatements(catches.get(i).block().blockStatement());
+                exitNormally(fin, after);
+            }
+        }
+        region = outer;
+        if (fin != null) {
+            scopes.remove(fin);
+            begin(fin.entry());
+            blockStatements(finallyBlock.block().blockStatement());
+            if (!terminated) {
+                completePending(fin);
+            }
+        }
+        begin(after);
+    }
+
+    /**
+     * {@code try (R r = e; ...) B}: each resource is a lowered try-finally that closes it; an exception from
+     * {@code close} is suppressed by the primary exception (JLS 14.20.3.1).
+     */
+    private void resources(List<JavaAsyncParser.ResourceContext> list, int i, JavaAsyncParser.BlockContext block) {
+        if (i == list.size()) {
+            blockStatements(block.blockStatement());
+            return;
+        }
+        usesHandlers = true;
+        JavaAsyncParser.ResourceContext r = list.get(i);
+        String reference;
+        if (r.qualifiedName() != null) {
+            reference = render(r.qualifiedName());
+        } else {
+            Token name = r.VAR() != null ? r.identifier().getStart() : r.variableDeclaratorId().identifier().getStart();
+            String declared = r.VAR() != null ? null
+                    : plainText(r.classOrInterfaceType()) + dims(r.variableDeclaratorId());
+            reference = hoist(name, declared);
+            line(reference + " = " + expr(r.expression()) + ";");
+        }
+        Region outer = region;
+        FinallyScope fin = newFinally();
+        scopes.add(fin);
+        region = new Region(throwToFinally(fin));
+        begin(label());
+        resources(list, i + 1, block);
+        int after = label();
+        exitNormally(fin, after);
+        scopes.remove(fin);
+        region = outer;
+        begin(fin.entry());
+        String kind = "$frame.$fin" + fin.k() + "$kind";
+        gen("if (" + reference + " != null) {\n"
+                + INDENT + "if (" + kind + " == 1) {\n"
+                + INDENT + INDENT + "try {\n"
+                + INDENT + INDENT + INDENT + reference + ".close();\n"
+                + INDENT + INDENT + "} catch (java.lang.Throwable $s) {\n"
+                + INDENT + INDENT + INDENT + "$frame.$fin" + fin.k() + "$ex.addSuppressed($s);\n"
+                + INDENT + INDENT + "}\n"
+                + INDENT + "} else {\n"
+                + INDENT + INDENT + reference + ".close();\n"
+                + INDENT + "}\n"
+                + "}");
+        completePending(fin);
+        begin(after);
+    }
+
+    private FinallyScope newFinally() {
+        int k = finallies++;
+        field("$fin" + k + "$kind", "int");
+        field("$fin" + k + "$target", "int");
+        field("$fin" + k + "$ex", "java.lang.Throwable");
+        return new FinallyScope(k, label());
+    }
+
+    /** The handler state that enters {@code fin} with a pending exception. */
+    private int throwToFinally(FinallyScope fin) {
+        return deferredState("$frame.$fin" + fin.k() + "$kind = 1;\n$frame.$fin" + fin.k()
+                + "$ex = $frame.$exception;\n" + rawJump(fin.entry()));
+    }
+
+    private void exitNormally(FinallyScope fin, int after) {
+        if (terminated) {
+            return;
+        }
+        if (fin != null) {
+            gen("$frame.$fin" + fin.k() + "$kind = 0;");
+            jump(fin.entry());
+        } else {
+            jump(after);
+        }
+    }
+
+    /** At the end of a finally: rethrow, or jump to the pending target, or fall through. */
+    private void completePending(FinallyScope fin) {
+        String prefix = "$frame.$fin" + fin.k();
+        gen("if (" + prefix + "$kind == 1) { throw " + prefix + "$ex; }");
+        gen("if (" + prefix + "$kind == 2) { $frame.$state = " + prefix + "$target; continue $machine; }");
+    }
+
+    // jumps
+
+    /** The jump code to the break or continue target of {@code target}, or null if it is not a lowered statement. */
+    private String jumpTo(ParserRuleContext target, boolean isBreak) {
+        for (int i = scopes.size() - 1; i >= 0; i--) {
+            if (scopes.get(i) instanceof JumpScope j && j.target() == target) {
+                List<FinallyScope> crossed = new ArrayList<>();
+                for (int k = scopes.size() - 1; k > i; k--) {
+                    if (scopes.get(k) instanceof FinallyScope f) {
+                        crossed.add(f);
+                    }
+                }
+                return routedJump(crossed, isBreak ? j.breakLabel() : j.continueLabel());
+            }
+        }
+        return null;
+    }
+
+    /** Jumps to {@code target} through the finally blocks {@code crossed}, innermost first. */
+    private String routedJump(List<FinallyScope> crossed, int target) {
+        if (crossed.isEmpty()) {
+            return rawJump(target);
+        }
+        FinallyScope first = crossed.get(0);
+        int next = crossed.size() == 1 ? target : trampoline(crossed.subList(1, crossed.size()), target);
+        return "$frame.$fin" + first.k() + "$kind = 2; $frame.$fin" + first.k() + "$target = " + next + "; "
+                + rawJump(first.entry());
+    }
+
+    private int trampoline(List<FinallyScope> crossed, int target) {
+        String key = crossed.get(0).k() + ":" + target;
+        Integer existing = trampolines.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        int id = deferredState(routedJump(crossed, target));
+        trampolines.put(key, id);
+        return id;
+    }
+
+    /** The loop, switch or labeled statement a break or continue refers to. */
+    private ParserRuleContext resolveTarget(StatementContext jump) {
+        boolean isBreak = jump.BREAK() != null;
+        String label = jump.identifier() == null ? null : jump.identifier().getText();
+        for (ParserRuleContext c = jump.getParent(); c != null && c != method.body(); c = c.getParent()) {
+            if (c instanceof JavaAsyncParser.LambdaBodyContext || c instanceof JavaAsyncParser.ClassBodyContext) {
+                return null;
+            }
+            if (c instanceof StatementContext st) {
+                if (label != null) {
+                    if (st.identifierLabel != null && st.identifierLabel.getText().equals(label)) {
+                        if (isBreak) {
+                            return st;
+                        }
+                        StatementContext loop = st;
+                        while (loop.identifierLabel != null) {
+                            loop = loop.statement(0);
+                        }
+                        return loop;
+                    }
+                } else if (st.FOR() != null || st.WHILE() != null || st.DO() != null
+                        || (isBreak && (st.SWITCH() != null || st.switchExpression() != null))) {
+                    return st;
+                }
+            }
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Expressions
+
+    /** Emits what must run before {@code e}'s value is available; returns code for that value. */
+    private String expr(ExpressionContext e) {
+        if (!containsAwait(e)) {
+            return render(e);
+        }
+        if (e instanceof AwaitExpressionContext a) {
+            return await(a, expr(a.expression()));
+        }
+        if (e instanceof JavaAsyncParser.TernaryExpressionContext t) {
+            return conditional(t);
+        }
+        if (e instanceof BinaryOperatorExpressionContext b && b.bop != null) {
+            String op = b.bop.getText();
+            if (op.equals("&&") || op.equals("||")) {
+                return shortCircuit(b, op.equals("&&"));
+            }
+            if (ASSIGNMENT_OPERATORS.contains(op)) {
+                return assignment(b, op);
+            }
+        }
+        if (e instanceof JavaAsyncParser.ExpressionSwitchContext) {
+            unsupported(firstAwait(e), "'await' inside a switch expression");
+            return render(e);
+        }
+        return lowerOperands(e);
+    }
+
+    /**
+     * Evaluates the operands of {@code node} left to right: each operand evaluated before the last one that
+     * contains an await is spilled into a temporary, unless deferring it cannot be observed.
+     */
+    private String lowerOperands(ParserRuleContext node) {
+        List<ExpressionContext> operands = new ArrayList<>();
+        collectOperands(node, operands);
+        int last = -1;
+        for (int i = 0; i < operands.size(); i++) {
+            if (containsAwait(operands.get(i))) {
+                last = i;
+            }
+        }
+        for (int i = 0; i <= last; i++) {
+            ExpressionContext op = operands.get(i);
+            String text = containsAwait(op) ? expr(op) : null;
+            if (i < last && !(text != null ? SYNTHETIC.matcher(text).matches() : isTrivial(op))) {
+                String temp = temp(op);
+                line(temp + " = " + (text != null ? text : render(op)) + ";");
+                replace(op, temp);
+            } else if (text != null) {
+                replace(op, text);
+            }
+        }
+        return render(node);
+    }
+
+    private String await(AwaitExpressionContext a, String operand) {
+        int k = awaits++;
+        Token at = a.AWAIT().getSymbol();
+        Optional<String> type = model.awaitType(at);
+        if (type.isEmpty()) {
+            notDenotable(at, "the result of this await");
+        }
+        String t = type.orElse("java.lang.Object");
+        String result = field("$await" + k, t);
+        int resume = label();
+        line("java.util.concurrent.CompletionStage<? extends " + t + "> $stage = " + operand + ";");
+        gen("java.util.concurrent.atomic.AtomicBoolean $gate = new java.util.concurrent.atomic.AtomicBoolean();");
+        gen("$frame.$state = " + resume + "; // await, line " + at.getLine());
+        gen("$stage.whenComplete(($v, $e) -> {\n"
+                + INDENT + result + " = $v;\n"
+                + INDENT + "$frame.$error = $e;\n"
+                + INDENT + "if (!$gate.compareAndSet(false, true)) {\n"
+                + INDENT + INDENT + "$frame.$step.run();\n"
+                + INDENT + "}\n"
+                + "});");
+        gen("if (!$gate.compareAndSet(false, true)) {\n"
+                + INDENT + "continue $machine; // already complete: run the next state now\n"
+                + "}");
+        gen("return; // suspended: the callback runs the next state");
+        terminated = true;
+        begin(resume);
+        gen("if ($frame.$error != null) {\n"
+                + INDENT + "java.lang.Throwable $error = $frame.$error;\n"
+                + INDENT + "if ($error instanceof java.util.concurrent.CompletionException"
+                + " && $error.getCause() != null) {\n"
+                + INDENT + INDENT + "$error = $error.getCause();\n"
+                + INDENT + "}\n"
+                + INDENT + "throw $error;\n"
+                + "}");
+        return result;
+    }
+
+    private String conditional(JavaAsyncParser.TernaryExpressionContext t) {
+        if (!containsAwait(t.expression(1)) && !containsAwait(t.expression(2))) {
+            return lowerOperands(t);
+        }
+        String temp = temp(t);
+        String condition = expr(t.expression(0));
+        int otherwise = label();
+        int end = label();
+        line("if (!(" + condition + ")) { " + rawJump(otherwise) + " }");
+        line(temp + " = " + expr(t.expression(1)) + ";");
+        jump(end);
+        begin(otherwise);
+        line(temp + " = " + expr(t.expression(2)) + ";");
+        begin(end);
+        return temp;
+    }
+
+    private String shortCircuit(BinaryOperatorExpressionContext b, boolean and) {
+        if (!containsAwait(b.expression(1))) {
+            return lowerOperands(b);
+        }
+        String temp = field("$t" + temps++, "boolean");
+        line(temp + " = " + expr(b.expression(0)) + ";");
+        int end = label();
+        gen("if (" + (and ? "!" : "") + temp + ") { " + rawJump(end) + " }");
+        line(temp + " = " + expr(b.expression(1)) + ";");
+        begin(end);
+        return temp;
+    }
+
+    /**
+     * The variable is located (array and index, or object) before the right operand is evaluated; a compound
+     * assignment also reads the variable's value first (JLS 15.26).
+     */
+    private String assignment(BinaryOperatorExpressionContext b, String op) {
+        ExpressionContext lhs = b.expression(0);
+        ExpressionContext rhs = b.expression(1);
+        boolean rhsAwait = containsAwait(rhs);
+        List<ExpressionContext> location = locationOperands(lhs);
+        int last = -1;
+        for (int i = 0; i < location.size(); i++) {
+            if (containsAwait(location.get(i))) {
+                last = i;
+            }
+        }
+        int spillBefore = rhsAwait ? location.size() : last;
+        for (int i = 0; i < location.size() && (i <= last || rhsAwait); i++) {
+            ExpressionContext operand = location.get(i);
+            String text = containsAwait(operand) ? expr(operand) : null;
+            if (i < spillBefore && !(text != null ? SYNTHETIC.matcher(text).matches() : isTrivial(operand))) {
+                String temp = temp(operand);
+                line(temp + " = " + (text != null ? text : render(operand)) + ";");
+                replace(operand, temp);
+            } else if (text != null) {
+                replace(operand, text);
+            }
+        }
+        if (!rhsAwait) {
+            return render(b);
+        }
+        String target = render(lhs);
+        String result;
+        if (op.equals("=")) {
+            result = target + " = " + expr(rhs);
+        } else {
+            String type = typeOf(lhs);
+            String old = field("$t" + temps++, type);
+            line(old + " = " + target + ";");
+            String value = expr(rhs);
+            String binary = op.substring(0, op.length() - 1);
+            result = target + " = " + compoundCast(type, binary, rhsType(rhs)) + "(" + old + " " + binary + " ("
+                    + value + "))";
+        }
+        return b.getParent() instanceof ExpressionContext ? "(" + result + ")" : result;
+    }
+
+    private static List<ExpressionContext> locationOperands(ExpressionContext lhs) {
+        ExpressionContext x = lhs;
+        while (x instanceof JavaAsyncParser.PrimaryExpressionContext p && p.primary().expression() != null) {
+            x = p.primary().expression();
+        }
+        if (x instanceof JavaAsyncParser.SquareBracketExpressionContext s) {
+            return List.of(s.expression(0), s.expression(1));
+        }
+        if (x instanceof JavaAsyncParser.MemberReferenceExpressionContext m && m.identifier() != null) {
+            return List.of(m.expression());
+        }
+        return List.of();
+    }
+
+    private Optional<String> rhsType(ExpressionContext rhs) {
+        if (rhs instanceof AwaitExpressionContext a) {
+            return model.awaitType(a.AWAIT().getSymbol());
+        }
+        Optional<String> type = model.expressionType(rhs);
+        return type == null ? Optional.empty() : type;
+    }
+
+    /** The cast of JLS 15.26.2, where it is not redundant: {@code E1 = (T) ((E1) op (E2))}. */
+    private static String compoundCast(String type, String op, Optional<String> rhsType) {
+        String p = PRIMITIVES.contains(type) ? type : UNBOXED.get(type);
+        if (p == null) {
+            return ""; // String or Object: '+' produces a String
+        }
+        String result;
+        if (p.equals("boolean")) {
+            result = "boolean";
+        } else if (op.equals("<<") || op.equals(">>") || op.equals(">>>")) {
+            result = promote(p, "int");
+        } else {
+            String r = rhsType.map(t -> PRIMITIVES.contains(t) ? t : UNBOXED.get(t)).orElse(null);
+            if (r == null) {
+                return "(" + p + ") ";
+            }
+            result = promote(p, r);
+        }
+        return result.equals(p) ? "" : "(" + p + ") ";
+    }
+
+    private static String promote(String a, String b) {
+        for (String t : List.of("double", "float", "long")) {
+            if (a.equals(t) || b.equals(t)) {
+                return t;
+            }
+        }
+        return "int";
+    }
+
+    /** Whether evaluating {@code e} later instead of now cannot be observed. */
+    private boolean isTrivial(ExpressionContext e) {
+        if (e instanceof JavaAsyncParser.PrimaryExpressionContext p) {
+            JavaAsyncParser.PrimaryContext primary = p.primary();
+            if (primary.literal() != null || primary.THIS() != null || primary.SUPER() != null
+                    || primary.CLASS() != null) {
+                return true;
+            }
+            if (primary.expression() != null) {
+                return isTrivial(primary.expression());
+            }
+            if (primary.identifier() != null) {
+                if (model.isTypeName(e)) {
+                    return true;
+                }
+                Variable v = model.reference(primary.identifier().getStart());
+                return v != null && !assignedVariables.contains(v.id());
+            }
+            return false;
+        }
+        if (e instanceof JavaAsyncParser.ExpressionLambdaContext) {
+            return true;
+        }
+        if (e instanceof JavaAsyncParser.MethodReferenceExpressionContext m) {
+            return m.expression() == null || model.isTypeName(m.expression()) || isThis(m.expression());
+        }
+        if (e instanceof JavaAsyncParser.MemberReferenceExpressionContext && model.isTypeName(e)) {
+            return true;
+        }
+        if (e instanceof JavaAsyncParser.CastExpressionContext c) {
+            return isLiteral(c.expression());
+        }
+        if (e instanceof JavaAsyncParser.UnaryOperatorExpressionContext u) {
+            String op = u.prefix.getText();
+            return !op.equals("++") && !op.equals("--") && isLiteral(u.expression());
+        }
+        return false;
+    }
+
+    private static boolean isLiteral(ExpressionContext e) {
+        return e instanceof JavaAsyncParser.PrimaryExpressionContext p && p.primary().literal() != null;
+    }
+
+    private static boolean isThis(ExpressionContext e) {
+        return e instanceof JavaAsyncParser.PrimaryExpressionContext p && p.primary().THIS() != null;
+    }
+
+    private static void collectOperands(ParserRuleContext node, List<ExpressionContext> out) {
+        if (node.children == null) {
+            return;
+        }
+        for (ParseTree c : node.children) {
+            if (c instanceof ExpressionContext e) {
+                out.add(e);
+            } else if (c instanceof JavaAsyncParser.LambdaExpressionContext
+                    || c instanceof JavaAsyncParser.ClassBodyContext
+                    || c instanceof JavaAsyncParser.SwitchExpressionContext
+                    || c instanceof JavaAsyncParser.BlockContext
+                    || c instanceof JavaAsyncParser.TypeTypeContext
+                    || c instanceof JavaAsyncParser.AnnotationContext
+                    || c instanceof JavaAsyncParser.PatternContext) {
+                continue;
+            } else if (c instanceof ParserRuleContext p) {
+                collectOperands(p, out);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Variables and fields
+
+    private List<String> hoistParameters() {
+        List<String> names = new ArrayList<>();
+        List<JavaAsyncParser.FormalParameterContext> parameters = new ArrayList<>();
+        collectParameters(method.parameters(), parameters);
+        for (JavaAsyncParser.FormalParameterContext p : parameters) {
+            String type = plainText(p.typeType()) + (p.ELLIPSIS() != null ? "[]" : "") + dims(p.variableDeclaratorId());
+            String field = hoist(p.variableDeclaratorId().identifier().getStart(), type);
+            names.add(field.substring("$frame.".length()));
+        }
+        return names;
+    }
+
+    private static void collectParameters(ParseTree tree, List<JavaAsyncParser.FormalParameterContext> result) {
+        if (tree instanceof JavaAsyncParser.FormalParameterContext p) {
+            result.add(p);
+            return;
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            collectParameters(tree.getChild(i), result);
+        }
+    }
+
+    /**
+     * Makes the variable declared at {@code name} a frame field; {@code type} null means its javac type.
+     * Returns the field access.
+     */
+    private String hoist(Token name, String type) {
+        Variable v = model.declaration(name);
+        if (v == null) {
+            throw new IllegalStateException("No variable declared at line " + name.getLine() + ": " + name.getText());
+        }
+        String existing = hoisted.get(v.id());
+        if (existing != null) {
+            return "$frame." + existing;
+        }
+        if (type == null) {
+            if (v.type().isEmpty()) {
+                notDenotable(name, "the type of '" + v.name() + "'");
+            }
+            type = v.type().orElse("java.lang.Object");
+        }
+        String fieldName = v.name();
+        for (int n = 2; fieldNames.contains(fieldName); n++) {
+            fieldName = v.name() + "$" + n;
+        }
+        fieldNames.add(fieldName);
+        fields.add(type + " " + fieldName + ";");
+        hoisted.put(v.id(), fieldName);
+        hoistedTypes.put(v.id(), type);
+        return "$frame." + fieldName;
+    }
+
+    private String field(String name, String type) {
+        fieldNames.add(name);
+        fields.add(type + " " + name + ";");
+        return "$frame." + name;
+    }
+
+    private String temp(ExpressionContext e) {
+        return field("$t" + temps++, typeOf(e));
+    }
+
+    private String typeOf(ExpressionContext e) {
+        Optional<String> type = model.expressionType(e);
+        if (type == null || type.isEmpty()) {
+            notDenotable(e.getStart(), "the value of '" + abbreviate(plainText(e)) + "', which must be kept across"
+                    + " an 'await',");
+            return "java.lang.Object";
+        }
+        return type.get();
+    }
+
+    private void collectAssignedVariables() {
+        for (TerminalNode t : terminals.values()) {
+            Variable v = model.reference(t.getSymbol());
+            if (v == null || !(t.getParent() instanceof JavaAsyncParser.IdentifierContext id)
+                    || !(id.getParent() instanceof JavaAsyncParser.PrimaryContext primary)) {
+                continue;
+            }
+            ParserRuleContext x = primary.getParent();
+            while (x.getParent() instanceof JavaAsyncParser.PrimaryContext p
+                    && p.getParent() instanceof JavaAsyncParser.PrimaryExpressionContext pe) {
+                x = pe;
+            }
+            ParserRuleContext parent = x.getParent();
+            boolean assigned = parent instanceof BinaryOperatorExpressionContext b && b.bop != null
+                    && ASSIGNMENT_OPERATORS.contains(b.bop.getText()) && b.expression(0) == x
+                    || parent instanceof JavaAsyncParser.PostIncrementDecrementOperatorExpressionContext
+                    || parent instanceof JavaAsyncParser.UnaryOperatorExpressionContext u
+                            && (u.prefix.getText().equals("++") || u.prefix.getText().equals("--"));
+            if (assigned) {
+                assignedVariables.add(v.id());
+            }
+        }
+    }
+
+    /** return, and break or continue to a lowered statement, inside verbatim code become jumps. */
+    private void registerJumpRewrites() {
+        for (StatementContext r : method.returns()) {
+            ExpressionContext value = r.expression().isEmpty() ? null : r.expression(0);
+            addReplacement(r, false, () -> "{ " + returnCode(value == null ? null : render(value), " ") + " }");
+        }
+        forEachStatement(method.body(), s -> {
+            if (s.BREAK() != null || s.CONTINUE() != null) {
+                addReplacement(s, false, () -> {
+                    String code = jumpTo(resolveTarget(s), s.BREAK() != null);
+                    return code == null ? null : "{ " + code + " }";
+                });
+            }
+        });
+    }
+
+    /**
+     * {@code e instanceof T x} outside lambdas becomes {@code (e instanceof T x$b && ($frame.x = x$b) == x$b)}, so
+     * that {@code x} is a field like the other locals.
+     */
+    private void registerBindingHoists() {
+        forEachNode(method.body(), node -> {
+            if (!(node instanceof JavaAsyncParser.InstanceOfOperatorExpressionContext i) || i.pattern() == null
+                    || i.pattern().variableDeclarators() == null || isCaptured(node)) {
+                return;
+            }
+            JavaAsyncParser.VariableDeclaratorIdContext id =
+                    i.pattern().variableDeclarators().variableDeclarator(0).variableDeclaratorId();
+            Token name = id.identifier().getStart();
+            if (model.declaration(name) == null) {
+                return;
+            }
+            String field = hoist(name, null);
+            addReplacement(i, true, () -> {
+                String local = name.getText() + "$b" + snapshots++;
+                return "(" + render(i.expression()) + " instanceof "
+                        + plainText(i.pattern().getStart().getTokenIndex(), name.getTokenIndex() - 1)
+                        + local + " && (" + field + " = " + local + ") == " + local + ")";
+            });
+        });
+    }
+
+    /** Pattern bindings that stay local must be used only in the code fragment that declares them. */
+    private void checkUnhoistedBindings() {
+        Map<Integer, Integer> tokenAtOffset = new HashMap<>();
+        for (TerminalNode t : terminals.values()) {
+            tokenAtOffset.put(t.getSymbol().getStartIndex(), t.getSymbol().getTokenIndex());
+        }
+        for (Variable v : model.declaredVariables()) {
+            Integer declaration = tokenAtOffset.get(v.declarationOffset());
+            if (v.kind() != ElementKind.BINDING_VARIABLE || declaration == null || hoisted.containsKey(v.id())) {
+                continue;
+            }
+            Integer fragment = renderedBy.get(declaration);
+            for (int offset : model.referenceOffsets(v)) {
+                Integer ref = tokenAtOffset.get(offset);
+                if (ref != null && fragment != null && !fragment.equals(renderedBy.get(ref))) {
+                    Token t = tokens.get(ref);
+                    error(DiagnosticCode.PATTERN_BINDING_ACROSS_AWAIT, t, "pattern variable '" + v.name()
+                            + "' is used across code that contains 'await'; assign it to a local variable");
+                    break;
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Rendering source text
+
+    private void replace(ParserRuleContext ctx, String text) {
+        addReplacement(ctx, false, () -> text);
+    }
+
+    private void addReplacement(ParserRuleContext ctx, boolean self, Supplier<String> text) {
+        replacements.computeIfAbsent(ctx.getStart().getTokenIndex(), k -> new ArrayList<>())
+                .add(new Replacement(ctx.getStop().getTokenIndex(), self, text));
+    }
+
+    private String render(ParserRuleContext ctx) {
+        return render(ctx.getStart().getTokenIndex(), ctx.getStop().getTokenIndex());
+    }
+
+    /** The source text of tokens start..stop with replacements and hoisted variables, including comments. */
+    private String render(int start, int stop) {
+        int id = ++renders;
+        Map<Integer, String> snapshotNames = new HashMap<>();
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i <= stop; ) {
+            String replaced = null;
+            int end = -1;
+            List<Replacement> candidates = replacements.get(i);
+            if (candidates != null) {
+                Replacement best = null;
+                for (Replacement r : candidates) {
+                    boolean whole = i == start && r.stop() == stop;
+                    if (r.stop() <= stop && (!whole || r.self()) && (best == null || r.stop() > best.stop())) {
+                        best = r;
+                    }
+                }
+                if (best != null) {
+                    replaced = best.text().get();
+                    end = best.stop();
+                }
+            }
+            if (replaced != null) {
+                sb.append(replaced);
+                i = end + 1;
+                continue;
+            }
+            Token t = tokens.get(i);
+            renderedBy.put(i, id);
+            sb.append(variableText(t, snapshotNames));
+            i++;
+        }
+        return sb.toString();
+    }
+
+    private String variableText(Token t, Map<Integer, String> snapshotNames) {
+        Variable v = t.getChannel() == Token.DEFAULT_CHANNEL ? model.reference(t) : null;
+        String field = v == null ? null : hoisted.get(v.id());
+        if (field == null) {
+            return t.getText();
+        }
+        TerminalNode node = terminals.get(t.getTokenIndex());
+        if (node == null || !isCaptured(node)) {
+            return "$frame." + field;
+        }
+        // A lambda or anonymous class captures the current value, as it would capture the local variable.
+        return snapshotNames.computeIfAbsent(v.id(), id -> {
+            String name = v.name() + "$c" + snapshots++;
+            pendingSnapshots.add("final " + hoistedTypes.get(id) + " " + name + " = $frame." + field + ";");
+            return name;
+        });
+    }
+
+    /** Whether the node is inside a lambda or class body nested in the async method body. */
+    private boolean isCaptured(ParseTree node) {
+        for (ParseTree c = node.getParent(); c != null && c != method.body(); c = c.getParent()) {
+            if (c instanceof JavaAsyncParser.LambdaBodyContext || c instanceof JavaAsyncParser.ClassBodyContext) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String plainText(ParserRuleContext ctx) {
+        return plainText(ctx.getStart().getTokenIndex(), ctx.getStop().getTokenIndex());
+    }
+
+    private String plainText(int start, int stop) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i <= stop; i++) {
+            sb.append(tokens.get(i).getText());
+        }
+        return sb.toString();
+    }
+
+    private void collectTerminals(ParseTree tree) {
+        if (tree instanceof TerminalNode t) {
+            terminals.put(t.getSymbol().getTokenIndex(), t);
+            return;
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            collectTerminals(tree.getChild(i));
+        }
+    }
+
+    /** Statements of the method, excluding those of lambdas and class bodies. */
+    private static void forEachStatement(ParseTree tree, java.util.function.Consumer<StatementContext> action) {
+        if (tree instanceof JavaAsyncParser.LambdaBodyContext || tree instanceof JavaAsyncParser.ClassBodyContext) {
+            return;
+        }
+        if (tree instanceof StatementContext s) {
+            action.accept(s);
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            forEachStatement(tree.getChild(i), action);
+        }
+    }
+
+    private static void forEachNode(ParseTree tree, java.util.function.Consumer<ParseTree> action) {
+        action.accept(tree);
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            forEachNode(tree.getChild(i), action);
+        }
+    }
+
+    private boolean containsAwait(ParserRuleContext ctx) {
+        int start = ctx.getStart().getTokenIndex();
+        int stop = ctx.getStop().getTokenIndex();
+        for (int[] r : awaitRanges) {
+            if (r[0] >= start && r[1] <= stop) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Token firstAwait(ParserRuleContext ctx) {
+        for (AwaitExpressionContext a : method.awaits()) {
+            if (a.getStart().getTokenIndex() >= ctx.getStart().getTokenIndex()
+                    && a.getStop().getTokenIndex() <= ctx.getStop().getTokenIndex()) {
+                return a.AWAIT().getSymbol();
+            }
+        }
+        return ctx.getStart();
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // States and code emission
+
+    private int label() {
+        return labels++;
+    }
+
+    /** Starts state {@code label}; the current state, if it can still complete, jumps to it. */
+    private void begin(int label) {
+        if (current != null && !terminated && current.code.isEmpty()) {
+            // No code yet: the current state starts here too, in the current region.
+            current.ids.add(label);
+            current.handler = region.handler();
+            return;
+        }
+        if (current != null && !terminated) {
+            jump(label);
+        }
+        current = new State(label, region.handler());
+        states.add(current);
+        terminated = false;
+    }
+
+    private int deferredState(String code) {
+        State s = new State(label(), -1);
+        for (String l : code.split("\n", -1)) {
+            s.code.append(stateIndent).append(l).append(nl);
+        }
+        deferred.add(s);
+        return s.ids.get(0);
+    }
+
+    private static String rawJump(int target) {
+        return "$frame.$state = " + target + "; continue $machine;";
+    }
+
+    private void jump(int target) {
+        gen(rawJump(target));
+        terminated = true;
+    }
+
+    /** Emits code containing source text, whose continuation lines are indented as in the source. */
+    private void line(String text) {
+        emit(text, true);
+    }
+
+    /** Emits generated code, with relative indentation. */
+    private void gen(String text) {
+        emit(text, false);
+    }
+
+    private void emit(String text, boolean source) {
+        if (terminated) {
+            begin(label()); // unreachable code still needs a state
+        }
+        if (current.line < 0) {
+            current.line = sourceLine;
+        }
+        for (String d : pendingSnapshots) {
+            current.code.append(stateIndent).append(d).append(nl);
+        }
+        pendingSnapshots.clear();
+        String[] lines = text.split("\r?\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            String l = lines[i];
+            if (i > 0 && source) {
+                l = l.startsWith(from) ? l.substring(from.length()) : l.stripLeading();
+            }
+            if (l.isBlank()) {
+                current.code.append(nl);
+            } else {
+                current.code.append(stateIndent).append(l).append(nl);
+            }
+        }
+    }
+
+    private void appendLeadingComments(BlockStatementContext s) {
+        List<Token> hidden = tokens.getHiddenTokensToLeft(s.getStart().getTokenIndex());
+        if (hidden == null) {
+            return;
+        }
+        for (Token t : hidden) {
+            if (t.getType() == JavaAsyncLexer.COMMENT || t.getType() == JavaAsyncLexer.LINE_COMMENT) {
+                line(t.getText().stripTrailing());
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Helpers
+
+    private static String dims(JavaAsyncParser.VariableDeclaratorIdContext id) {
+        return "[]".repeat(id.LBRACK().size());
+    }
+
+    private static String abbreviate(String s) {
+        String oneLine = s.replaceAll("\\s+", " ");
+        return oneLine.length() <= 40 ? oneLine : oneLine.substring(0, 37) + "...";
+    }
+
+    /** The whitespace before {@code t} on its line, or "" if something else precedes it. */
+    private String indentationOf(Token t) {
+        String text = unit.source().text();
+        int start = t.getStartIndex();
+        int lineStart = start;
+        while (lineStart > 0 && text.charAt(lineStart - 1) != '\n' && text.charAt(lineStart - 1) != '\r') {
+            lineStart--;
+        }
+        String prefix = text.substring(lineStart, start);
+        return prefix.isBlank() ? prefix : "";
+    }
+
+    private void notDenotable(Token at, String what) {
+        error(DiagnosticCode.TYPE_NOT_DENOTABLE, at, what + " has a type that cannot be written in Java source"
+                + " (e.g. an anonymous class); declare it with an explicit type");
+    }
+
+    private void unsupported(Token at, String what) {
+        error(DiagnosticCode.AWAIT_UNSUPPORTED, at, what + " is not supported yet");
+    }
+
+    private void error(DiagnosticCode code, Token at, String message) {
+        diagnostics.add(Diagnostic.error(code, unit.source().name(), at.getLine(), at.getCharPositionInLine() + 1,
+                message));
+    }
+}

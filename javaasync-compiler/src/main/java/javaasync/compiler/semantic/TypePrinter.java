@@ -14,7 +14,8 @@ import javax.lang.model.type.WildcardType;
 
 /**
  * Writes a type as Java source, with fully qualified names. Empty for types that cannot be written: anonymous
- * and local classes, intersection and null types. A captured wildcard is written as its upper bound.
+ * and local classes, intersection and null types. A captured wildcard is written as its upper bound, or as a
+ * wildcard when it is a type argument.
  */
 final class TypePrinter {
 
@@ -29,8 +30,7 @@ final class TypePrinter {
                 return print(((ArrayType) type).getComponentType()).map(c -> c + "[]");
             case TYPEVAR:
                 TypeVariable variable = (TypeVariable) type;
-                // javac's captured wildcards are type variables without a declaration in the source.
-                return variable.toString().startsWith("capture#")
+                return isCapture(variable)
                         ? print(variable.getUpperBound())
                         : Optional.of(variable.asElement().getSimpleName().toString());
             case DECLARED:
@@ -54,8 +54,8 @@ final class TypePrinter {
         if (!type.getTypeArguments().isEmpty()) {
             List<String> args = new ArrayList<>();
             for (TypeMirror arg : type.getTypeArguments()) {
-                Optional<String> printed = arg.getKind() == TypeKind.WILDCARD
-                        ? printWildcard((WildcardType) arg) : print(arg);
+                Optional<String> printed = arg.getKind() == TypeKind.WILDCARD ? printWildcard((WildcardType) arg)
+                        : isCapture(arg) ? printCapture((TypeVariable) arg) : print(arg);
                 if (printed.isEmpty()) {
                     return Optional.empty();
                 }
@@ -64,6 +64,25 @@ final class TypePrinter {
             sb.append('<').append(String.join(", ", args)).append('>');
         }
         return Optional.of(sb.toString());
+    }
+
+    // javac's captured wildcards are type variables without a declaration in the source.
+    private static boolean isCapture(TypeMirror type) {
+        return type.getKind() == TypeKind.TYPEVAR && type.toString().startsWith("capture#");
+    }
+
+    /** A captured wildcard as a type argument: a wildcard again, so that the captured value is assignable. */
+    private static Optional<String> printCapture(TypeVariable capture) {
+        if (capture.getLowerBound().getKind() != TypeKind.NULL) {
+            return print(capture.getLowerBound()).map(b -> "? super " + b);
+        }
+        TypeMirror upper = capture.getUpperBound();
+        if (upper.getKind() == TypeKind.DECLARED
+                && ((TypeElement) ((DeclaredType) upper).asElement()).getQualifiedName()
+                        .contentEquals("java.lang.Object")) {
+            return Optional.of("?");
+        }
+        return print(upper).map(b -> "? extends " + b);
     }
 
     private static Optional<String> printWildcard(WildcardType wildcard) {

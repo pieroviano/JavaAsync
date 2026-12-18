@@ -19,11 +19,11 @@ public enum DiagnosticCode {
     RESERVED_IDENTIFIER("JA1011"),
 
     // JA9xxx: restrictions of the current implementation, to be lifted by later phases.
-    AWAIT_IN_NESTED_STATEMENT("JA9001"),
-    AWAIT_MULTIPLE_IN_STATEMENT("JA9002"),
-    AWAIT_NOT_EVALUATED_FIRST("JA9003"),
+    // JA9002 and JA9003 were restrictions of the straight-line transformation; they are no longer reported.
+    AWAIT_UNSUPPORTED("JA9001"),
     LOCAL_TYPE_IN_ASYNC("JA9004"),
-    TYPE_NOT_DENOTABLE("JA9005");
+    TYPE_NOT_DENOTABLE("JA9005"),
+    PATTERN_BINDING_ACROSS_AWAIT("JA9006");
 
     private final String id;
 

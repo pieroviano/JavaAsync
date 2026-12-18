@@ -2,11 +2,12 @@ package javaasync.compiler;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-/** Diagnostics from await placement, type attribution and transformation. */
+/** Diagnostics from validation, type attribution and transformation. */
 class AsyncDiagnosticsTest {
 
     private static final String HEADER = """
@@ -34,41 +35,44 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void awaitInNestedStatementsIsNotSupportedYet() {
-        assertEquals(List.of("JA9001 2 await", "JA9001 3 await", "JA9001 4 await", "JA9001 5 await"), codes("""
-                async CompletableFuture<Void> m() {
-                    if (await b()) { }
-                    while (await b()) { }
-                    { await f(); }
-                    String s = switch (1) { default -> await f(); };
-                }
-                """));
-    }
-
-    @Test
-    void oneAwaitPerStatement() {
-        assertEquals(List.of("JA9002 2 await", "JA9002 3 await"), codes("""
-                async CompletableFuture<String> m() {
-                    String s = g(await f(), await f());
-                    return await await CompletableFuture.completedFuture(f());
-                }
-                """));
-    }
-
-    @Test
-    void awaitMustBeEvaluatedFirst() {
-        assertEquals(List.of("JA9003 4 await", "JA9003 5 await", "JA9003 6 await", "JA9003 7 await",
-                "JA9003 8 await"), codes("""
+    void awaitInNestedStatementsAndAnyOperandIsSupported() {
+        assertEquals(List.of(), codes("""
                 async CompletableFuture<String> m(String x) {
-                    String a = await f();               // ok
-                    String c = "c" + g(await f(), x);   // ok: only a literal before it
-                    String d = x + await f();           // reads x first
-                    String e = g(x, await f());         // evaluates x first
-                    boolean t = x.isEmpty() && await b(); // conditional
-                    String u = x.isEmpty() ? await f() : x; // conditional
-                    a += await f();                     // reads a first
-                    x = await f();                      // ok: simple assignment
-                    return a + c + d + e + t + u + x;
+                    if (await b()) { }
+                    while (await b()) { break; }
+                    { await f(); }
+                    String s = g(await f(), await f()) + x + await f();
+                    boolean t = x.isEmpty() && await b();
+                    return await await CompletableFuture.completedFuture(f()) + s + t;
+                }
+                """));
+    }
+
+    @Test
+    void awaitInSwitchExpressionsAndAssertIsNotSupportedYet() {
+        assertEquals(List.of("JA9001 2 await", "JA9001 3 await"), codes("""
+                async CompletableFuture<Void> m() {
+                    String s = switch (1) { default -> await f(); };
+                    assert await b();
+                }
+                """));
+    }
+
+    @Test
+    void patternsAcrossAwaitAreNotSupportedYet() {
+        assumeTrue(Runtime.version().feature() >= 21, "pattern switches and record patterns need Java 21");
+        assertEquals(List.of("JA9001 4 case", "JA9006 9 s"), codes("""
+                record P(String s) { }
+                async CompletableFuture<String> m(Object o) {
+                    switch (o) {
+                        case String x -> await f();
+                        default -> { }
+                    }
+                    if (o instanceof P(String s)) {
+                        await f();
+                        return s;
+                    }
+                    return "";
                 }
                 """));
     }

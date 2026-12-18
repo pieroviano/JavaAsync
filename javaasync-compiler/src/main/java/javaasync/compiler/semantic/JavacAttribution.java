@@ -2,11 +2,16 @@ package javaasync.compiler.semantic;
 
 import com.sun.source.tree.BlockTree;
 import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.EnhancedForLoopTree;
+import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.IdentifierTree;
+import com.sun.source.tree.IfTree;
+import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.StatementTree;
 import com.sun.source.tree.Tree;
+import com.sun.source.tree.TryTree;
 import com.sun.source.tree.VariableTree;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.SourcePositions;
@@ -18,7 +23,9 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -34,6 +41,12 @@ import javaasync.compiler.parse.ParsedUnit;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.UnionType;
+import javax.lang.model.type.WildcardType;
+import javax.lang.model.util.Types;
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
@@ -56,6 +69,9 @@ public final class JavacAttribution {
     public record Result(List<SemanticModel> models, List<Diagnostic> errors) {
     }
 
+    private static final Set<ElementKind> LOCALS = Set.of(ElementKind.PARAMETER, ElementKind.LOCAL_VARIABLE,
+            ElementKind.EXCEPTION_PARAMETER, ElementKind.RESOURCE_VARIABLE, ElementKind.BINDING_VARIABLE);
+
     private JavacAttribution() {
     }
 
@@ -67,11 +83,14 @@ public final class JavacAttribution {
         // By URI: javac wraps the file objects it is given, so identity does not survive.
         Map<URI, Unit> unitsBySource = new HashMap<>();
         Map<Unit, OffsetMap> maps = new IdentityHashMap<>();
+        Map<Unit, String> texts = new IdentityHashMap<>();
         List<JavaFileObject> sources = new ArrayList<>();
         for (Unit u : units) {
             OffsetMap map = Desugarer.desugar(u.parsed(), u.methods());
-            JavaFileObject file = new Source(u.outputPath(), map.apply());
+            String text = map.apply();
+            JavaFileObject file = new Source(u.outputPath(), text);
             maps.put(u, map);
+            texts.put(u, text);
             unitsBySource.put(file.toUri(), u);
             sources.add(file);
         }
@@ -100,7 +119,7 @@ public final class JavacAttribution {
             for (CompilationUnitTree cu : trees) {
                 Unit u = unitsBySource.get(cu.getSourceFile().toUri());
                 if (u != null) {
-                    models.put(u, new Collector(Trees.instance(task), cu, u, maps.get(u)).collect());
+                    models.put(u, new Collector(task, cu, u, maps.get(u), texts.get(u)).collect());
                 }
             }
             return new Result(units.stream().map(models::get).toList(), List.of());
@@ -131,92 +150,233 @@ public final class JavacAttribution {
                 message);
     }
 
-    /** Collects the facts about one compilation unit. */
-    private static final class Collector {
+    /** Collects the facts about the async methods of one compilation unit. */
+    private static final class Collector extends TreePathScanner<Void, Void> {
         private final Trees trees;
+        private final Types types;
+        private final TypeElement iterable;
         private final SourcePositions positions;
         private final CompilationUnitTree cu;
         private final OffsetMap map;
-        private final Map<Integer, Integer> bodyStarts = new HashMap<>(); // derived offset -> original offset
-        private final Set<Element> hoisted = new HashSet<>();
-        private final Map<Integer, Optional<String>> awaitTypes = new HashMap<>();
-        private final Set<Integer> hoistedReferences = new HashSet<>();
-        private final Map<Integer, Map<String, Optional<String>>> variableTypes = new HashMap<>();
+        private final String derived;
+        private final Set<Integer> asyncBodies = new HashSet<>(); // derived start offsets
+        private final Deque<Boolean> inAsync = new ArrayDeque<>();
 
-        Collector(Trees trees, CompilationUnitTree cu, Unit unit, OffsetMap map) {
-            this.trees = trees;
+        private final Map<Element, SemanticModel.Variable> variables = new HashMap<>();
+        private final Map<Integer, Optional<String>> awaitTypes = new HashMap<>();
+        private final Map<Integer, SemanticModel.Variable> declarations = new HashMap<>();
+        private final Map<Integer, SemanticModel.Variable> references = new HashMap<>();
+        private final Map<Long, Optional<String>> expressionTypes = new HashMap<>();
+        private final Set<Long> typeNames = new HashSet<>();
+        private final Map<Long, Optional<String>> iterableElementTypes = new HashMap<>();
+
+        Collector(JavacTask task, CompilationUnitTree cu, Unit unit, OffsetMap map, String derived) {
+            this.trees = Trees.instance(task);
+            this.types = task.getTypes();
+            this.iterable = task.getElements().getTypeElement("java.lang.Iterable");
             this.positions = trees.getSourcePositions();
             this.cu = cu;
             this.map = map;
+            this.derived = derived;
             for (AsyncMethod m : unit.methods()) {
-                int original = m.body().getStart().getStartIndex();
-                bodyStarts.put(map.toDerived(original), original);
+                asyncBodies.add(map.toDerived(m.body().getStart().getStartIndex()));
             }
         }
 
         SemanticModel collect() {
-            new TreePathScanner<Void, Void>() {
-                @Override
-                public Void visitBlock(BlockTree block, Void unused) {
-                    Integer original = bodyStarts.get((int) positions.getStartPosition(cu, block));
-                    if (original != null) {
-                        collectVariables(original, block, getCurrentPath());
-                    }
-                    return super.visitBlock(block, unused);
-                }
-            }.scan(cu, null);
-
-            new TreePathScanner<Void, Void>() {
-                @Override
-                public Void visitIdentifier(IdentifierTree identifier, Void unused) {
-                    if (hoisted.contains(trees.getElement(getCurrentPath()))) {
-                        hoistedReferences.add(original(identifier));
-                    }
-                    return super.visitIdentifier(identifier, unused);
-                }
-
-                @Override
-                public Void visitMethodInvocation(MethodInvocationTree invocation, Void unused) {
-                    Element method = trees.getElement(getCurrentPath());
-                    if (method != null && method.getSimpleName().contentEquals("await")
-                            && method.getEnclosingElement() instanceof TypeElement owner
-                            && owner.getQualifiedName().contentEquals(Desugarer.HELPER_CLASS)) {
-                        awaitTypes.put(original(invocation),
-                                TypePrinter.print(trees.getTypeMirror(getCurrentPath())));
-                    }
-                    return super.visitMethodInvocation(invocation, unused);
-                }
-            }.scan(cu, null);
-
-            return new SemanticModel(awaitTypes, hoistedReferences, variableTypes);
+            inAsync.push(false);
+            scan(cu, null);
+            return new SemanticModel(awaitTypes, declarations, references, expressionTypes, typeNames,
+                    iterableElementTypes);
         }
 
-        /** The parameters of the async method and the locals declared directly in its body. */
-        private void collectVariables(int bodyOffset, BlockTree body, TreePath bodyPath) {
-            Map<String, Optional<String>> types = new HashMap<>();
-            TreePath p = bodyPath;
-            while (p != null && p.getLeaf().getKind() != Tree.Kind.METHOD) {
-                p = p.getParentPath();
-            }
-            if (p != null) {
-                for (VariableTree parameter : ((MethodTree) p.getLeaf()).getParameters()) {
-                    addVariable(types, trees.getElement(new TreePath(p, parameter)));
-                }
-            }
-            for (StatementTree s : body.getStatements()) {
-                if (s instanceof VariableTree) {
-                    addVariable(types, trees.getElement(new TreePath(bodyPath, s)));
-                }
-            }
-            variableTypes.put(bodyOffset, types);
+        private boolean active() {
+            return inAsync.peek();
         }
 
-        private void addVariable(Map<String, Optional<String>> types, Element variable) {
-            if (variable != null && (variable.getKind() == ElementKind.PARAMETER
-                    || variable.getKind() == ElementKind.LOCAL_VARIABLE)) {
-                hoisted.add(variable);
-                types.put(variable.getSimpleName().toString(), TypePrinter.print(variable.asType()));
+        @Override
+        public Void visitMethod(MethodTree method, Void unused) {
+            // The async body block is nested in the desugared try; its original '{' marks the method.
+            boolean async = method.getBody() != null && containsAsyncBody(method);
+            inAsync.push(active() || async);
+            try {
+                return super.visitMethod(method, unused);
+            } finally {
+                inAsync.pop();
             }
+        }
+
+        /** The desugarer wraps an async body as {@code { try BODY ... }} or {@code { try { if (true) BODY } ... }}. */
+        private boolean containsAsyncBody(MethodTree method) {
+            List<? extends StatementTree> statements = method.getBody().getStatements();
+            if (statements.isEmpty() || !(statements.get(0) instanceof TryTree t)) {
+                return false;
+            }
+            BlockTree block = t.getBlock();
+            if (asyncBodies.contains((int) positions.getStartPosition(cu, block))) {
+                return true;
+            }
+            return block.getStatements().size() == 1 && block.getStatements().get(0) instanceof IfTree i
+                    && i.getThenStatement() instanceof BlockTree inner
+                    && asyncBodies.contains((int) positions.getStartPosition(cu, inner));
+        }
+
+        @Override
+        public Void scan(Tree tree, Void unused) {
+            if (tree instanceof ExpressionTree && active() && getCurrentPath() != null) {
+                TypeMirror type = trees.getTypeMirror(new TreePath(getCurrentPath(), tree));
+                expressionTypes.put(range(tree), type == null ? Optional.empty() : TypePrinter.print(type));
+            }
+            return super.scan(tree, unused);
+        }
+
+        @Override
+        public Void visitVariable(VariableTree variable, Void unused) {
+            if (active()) {
+                Element element = trees.getElement(getCurrentPath());
+                if (element != null && LOCALS.contains(element.getKind())) {
+                    int name = findName(variable);
+                    if (name >= 0) {
+                        declarations.put(map.toOriginal(name), variable(element, map.toOriginal(name)));
+                    }
+                }
+            }
+            return super.visitVariable(variable, unused);
+        }
+
+        @Override
+        public Void visitIdentifier(IdentifierTree identifier, Void unused) {
+            if (active()) {
+                Element element = trees.getElement(getCurrentPath());
+                if (element != null && LOCALS.contains(element.getKind())) {
+                    references.put(original(identifier), variable(element, -1));
+                } else if (isTypeOrPackage(element)) {
+                    typeNames.add(range(identifier));
+                }
+            }
+            return super.visitIdentifier(identifier, unused);
+        }
+
+        @Override
+        public Void visitMemberSelect(MemberSelectTree select, Void unused) {
+            if (active() && isTypeOrPackage(trees.getElement(getCurrentPath()))) {
+                typeNames.add(range(select));
+            }
+            return super.visitMemberSelect(select, unused);
+        }
+
+        @Override
+        public Void visitMethodInvocation(MethodInvocationTree invocation, Void unused) {
+            Element method = trees.getElement(getCurrentPath());
+            if (method != null && method.getSimpleName().contentEquals("await")
+                    && method.getEnclosingElement() instanceof TypeElement owner
+                    && owner.getQualifiedName().contentEquals(Desugarer.HELPER_CLASS)) {
+                awaitTypes.put(original(invocation), TypePrinter.print(trees.getTypeMirror(getCurrentPath())));
+            }
+            return super.visitMethodInvocation(invocation, unused);
+        }
+
+        @Override
+        public Void visitEnhancedForLoop(EnhancedForLoopTree loop, Void unused) {
+            if (active()) {
+                TypeMirror type = trees.getTypeMirror(new TreePath(getCurrentPath(), loop.getExpression()));
+                if (type != null && type.getKind() == TypeKind.DECLARED) {
+                    iterableElementTypes.put(range(loop.getExpression()), iterableElement(type));
+                }
+            }
+            return super.visitEnhancedForLoop(loop, unused);
+        }
+
+        private SemanticModel.Variable variable(Element element, int declarationOffset) {
+            SemanticModel.Variable existing = variables.get(element);
+            if (existing != null && (declarationOffset < 0 || existing.declarationOffset() >= 0)) {
+                return existing;
+            }
+            int id = existing != null ? existing.id() : variables.size();
+            SemanticModel.Variable v = new SemanticModel.Variable(id, element.getSimpleName().toString(),
+                    printVariableType(element.asType()), element.getKind(), declarationOffset);
+            variables.put(element, v);
+            return v;
+        }
+
+        /** A multi-catch parameter has a union type; its members are those of the least common superclass. */
+        private Optional<String> printVariableType(TypeMirror type) {
+            if (type.getKind() != TypeKind.UNION) {
+                return TypePrinter.print(type);
+            }
+            List<? extends TypeMirror> alternatives = ((UnionType) type).getAlternatives();
+            TypeMirror candidate = alternatives.get(0);
+            while (!allSubtypes(alternatives, candidate)) {
+                candidate = types.directSupertypes(candidate).get(0);
+            }
+            return TypePrinter.print(candidate);
+        }
+
+        private boolean allSubtypes(List<? extends TypeMirror> alternatives, TypeMirror candidate) {
+            return alternatives.stream().allMatch(a -> types.isSubtype(a, candidate));
+        }
+
+        private Optional<String> iterableElement(TypeMirror type) {
+            Deque<TypeMirror> pending = new ArrayDeque<>(List.of(type));
+            while (!pending.isEmpty()) {
+                TypeMirror t = pending.pop();
+                if (t instanceof DeclaredType d && d.asElement().equals(iterable)) {
+                    if (d.getTypeArguments().isEmpty()) {
+                        return Optional.of("java.lang.Object");
+                    }
+                    TypeMirror arg = d.getTypeArguments().get(0);
+                    if (arg instanceof WildcardType w) {
+                        return w.getExtendsBound() != null ? TypePrinter.print(w.getExtendsBound())
+                                : Optional.of("java.lang.Object");
+                    }
+                    return TypePrinter.print(arg);
+                }
+                pending.addAll(types.directSupertypes(t));
+            }
+            return Optional.empty();
+        }
+
+        private static boolean isTypeOrPackage(Element element) {
+            return element != null && (element.getKind().isClass() || element.getKind().isInterface()
+                    || element.getKind() == ElementKind.PACKAGE);
+        }
+
+        /** The derived offset of a variable's name: after its type, skipping modifiers and comments. */
+        private int findName(VariableTree variable) {
+            String name = variable.getName().toString();
+            long start = positions.getStartPosition(cu, variable);
+            long typeEnd = variable.getType() == null ? -1 : positions.getEndPosition(cu, variable.getType());
+            long end = positions.getEndPosition(cu, variable);
+            int i = (int) (typeEnd >= 0 && typeEnd >= start ? typeEnd : start);
+            int limit = end > 0 ? (int) Math.min(end, derived.length()) : derived.length();
+            while (i >= 0 && i < limit) {
+                char c = derived.charAt(i);
+                if (derived.startsWith("//", i)) {
+                    int eol = derived.indexOf('\n', i);
+                    i = eol < 0 ? limit : eol + 1;
+                } else if (derived.startsWith("/*", i)) {
+                    int close = derived.indexOf("*/", i + 2);
+                    i = close < 0 ? limit : close + 2;
+                } else if (Character.isJavaIdentifierStart(c)) {
+                    int j = i;
+                    while (j < limit && Character.isJavaIdentifierPart(derived.charAt(j))) {
+                        j++;
+                    }
+                    if (derived.substring(i, j).equals(name) && (i == 0 || derived.charAt(i - 1) != '@')) {
+                        return i;
+                    }
+                    i = j;
+                } else {
+                    i++;
+                }
+            }
+            return -1;
+        }
+
+        private long range(Tree tree) {
+            int start = map.toOriginal((int) positions.getStartPosition(cu, tree));
+            int end = map.toOriginal((int) positions.getEndPosition(cu, tree));
+            return SemanticModel.range(start, end);
         }
 
         private int original(Tree tree) {

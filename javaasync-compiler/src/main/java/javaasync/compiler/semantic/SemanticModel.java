@@ -1,53 +1,91 @@
 package javaasync.compiler.semantic;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import javaasync.grammar.JavaAsyncParser;
+import javax.lang.model.element.ElementKind;
+import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
 
 /**
- * What javac resolved about the async methods of one file, keyed by positions in the original source.
- * Types are Java source text; empty when the type cannot be written in source (e.g. an anonymous class).
+ * What javac resolved in the async methods of one file, keyed by positions in the original source. Types are
+ * Java source text; empty when the type cannot be written in source (e.g. an anonymous class).
  */
 public final class SemanticModel {
 
-    private final Map<Integer, Optional<String>> awaitTypes;
-    private final Set<Integer> hoistedReferences;
-    private final Map<Integer, Map<String, Optional<String>>> variableTypes;
+    /** A parameter or local variable (including catch parameters, resources and pattern bindings). */
+    public record Variable(int id, String name, Optional<String> type, ElementKind kind, int declarationOffset) {
+    }
 
-    SemanticModel(Map<Integer, Optional<String>> awaitTypes, Set<Integer> hoistedReferences,
-                  Map<Integer, Map<String, Optional<String>>> variableTypes) {
+    private final Map<Integer, Optional<String>> awaitTypes;
+    private final Map<Integer, Variable> declarations;
+    private final Map<Integer, Variable> references;
+    private final Map<Long, Optional<String>> expressionTypes;
+    private final Set<Long> typeNames;
+    private final Map<Long, Optional<String>> iterableElementTypes;
+
+    SemanticModel(Map<Integer, Optional<String>> awaitTypes, Map<Integer, Variable> declarations,
+                  Map<Integer, Variable> references, Map<Long, Optional<String>> expressionTypes, Set<Long> typeNames,
+                  Map<Long, Optional<String>> iterableElementTypes) {
         this.awaitTypes = awaitTypes;
-        this.hoistedReferences = hoistedReferences;
-        this.variableTypes = variableTypes;
+        this.declarations = declarations;
+        this.references = references;
+        this.expressionTypes = expressionTypes;
+        this.typeNames = typeNames;
+        this.iterableElementTypes = iterableElementTypes;
+    }
+
+    static long range(int start, int end) {
+        return ((long) start << 32) | (end & 0xffffffffL);
+    }
+
+    private static long range(ParserRuleContext ctx) {
+        return range(ctx.getStart().getStartIndex(), ctx.getStop().getStopIndex() + 1);
     }
 
     /** The result type {@code T} of an await expression. */
     public Optional<String> awaitType(Token awaitToken) {
         Optional<String> type = awaitTypes.get(awaitToken.getStartIndex());
         if (type == null) {
-            throw new IllegalStateException("No type for await at " + awaitToken.getLine() + ":"
-                    + awaitToken.getCharPositionInLine());
+            throw new IllegalStateException("No type for await at line " + awaitToken.getLine());
         }
         return type;
     }
 
-    /**
-     * Whether an identifier refers to a parameter of an async method or to a local variable declared directly in
-     * its body: the variables that the state machine keeps in fields.
-     */
-    public boolean isHoistedReference(Token identifier) {
-        return hoistedReferences.contains(identifier.getStartIndex());
+    /** The variable declared by a name token, or null. */
+    public Variable declaration(Token name) {
+        return declarations.get(name.getStartIndex());
     }
 
-    /** The type of a parameter or of a local variable declared directly in the body of an async method. */
-    public Optional<String> variableType(JavaAsyncParser.MethodBodyContext body, String name) {
-        Map<String, Optional<String>> types = variableTypes.get(body.getStart().getStartIndex());
-        Optional<String> type = types == null ? null : types.get(name);
-        if (type == null) {
-            throw new IllegalStateException("No type for variable " + name);
-        }
-        return type;
+    /** The local variable or parameter an identifier refers to, or null. */
+    public Variable reference(Token identifier) {
+        return references.get(identifier.getStartIndex());
+    }
+
+    /** Positions of all references to the variable. */
+    public List<Integer> referenceOffsets(Variable variable) {
+        return references.entrySet().stream().filter(e -> e.getValue().id() == variable.id())
+                .map(Map.Entry::getKey).sorted().toList();
+    }
+
+    public Collection<Variable> declaredVariables() {
+        return declarations.values();
+    }
+
+    /** The static type of an expression; null if javac reported no expression with exactly this extent. */
+    public Optional<String> expressionType(ParserRuleContext expression) {
+        return expressionTypes.get(range(expression));
+    }
+
+    /** Whether the expression names a type or package rather than a value. */
+    public boolean isTypeName(ParserRuleContext expression) {
+        return typeNames.contains(range(expression));
+    }
+
+    /** For the expression of an enhanced for over an {@code Iterable<E>}: {@code E}. Null for arrays. */
+    public Optional<String> iterableElementType(ParserRuleContext expression) {
+        return iterableElementTypes.get(range(expression));
     }
 }

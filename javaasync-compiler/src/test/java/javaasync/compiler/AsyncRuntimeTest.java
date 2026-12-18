@@ -299,4 +299,56 @@ class AsyncRuntimeTest {
         assertEquals("hello ann", ((CompletableFuture<?>) call(service, "greet")).get(5, TimeUnit.SECONDS));
         assertEquals(9, ((CompletableFuture<?>) call(service, "length")).get(5, TimeUnit.SECONDS));
     }
+
+    private static final String LOOPS = IMPORTS + """
+            import java.util.concurrent.Executor;
+
+            public class Loops {
+                public async CompletableFuture<Long> sum(int count, Executor executor) {
+                    long sum = 0;
+                    for (int i = 0; i < count; i++) {
+                        CompletableFuture<Integer> next = executor == null
+                                ? CompletableFuture.completedFuture(i)
+                                : CompletableFuture.supplyAsync(() -> 1, executor);
+                        sum += await next;
+                    }
+                    return sum;
+                }
+
+                public async <T> CompletableFuture<List<T>> all(List<CompletableFuture<? extends T>> futures) {
+                    List<T> results = new ArrayList<>();
+                    for (CompletableFuture<? extends T> f : futures) {
+                        results.add(await f);
+                    }
+                    return results;
+                }
+            }
+            """;
+
+    @Test
+    void manyCompletedAwaitsInALoopRunInConstantStackDepth() throws Exception {
+        Object loops = Transpile.load("t.Loops", LOOPS).getConstructor().newInstance();
+        CompletableFuture<?> result = (CompletableFuture<?>) call(loops, "sum", 200_000, null);
+        assertEquals(199_999L * 200_000L / 2, result.get(30, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void manyAsynchronousAwaitsInALoop() throws Exception {
+        Object loops = Transpile.load("t.Loops", LOOPS).getConstructor().newInstance();
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            CompletableFuture<?> result = (CompletableFuture<?>) call(loops, "sum", 5_000, pool);
+            assertEquals(5_000L, result.get(30, TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void genericAsyncMethods() throws Exception {
+        Object loops = Transpile.load("t.Loops", LOOPS).getConstructor().newInstance();
+        CompletableFuture<?> result = (CompletableFuture<?>) call(loops, "all",
+                List.of(CompletableFuture.completedFuture("a"), CompletableFuture.supplyAsync(() -> "b")));
+        assertEquals(List.of("a", "b"), result.get(5, TimeUnit.SECONDS));
+    }
 }
