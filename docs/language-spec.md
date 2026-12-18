@@ -200,9 +200,10 @@ Temporary restrictions, each reported rather than miscompiled:
 | No local class declarations in a block that contains `await`, and no async method inside another async method's body | JA9004 |
 | Variables and values kept across `await` need a type that can be written in source in the method (not an anonymous class, an intersection type or a class that is not accessible there) | JA9005 |
 | A variable of a record pattern or a `switch` pattern is used only in the statement or expression part that declares it, without `await` in between | JA9006 |
+| A lambda or class body in a method with `await` does not capture a variable that the same statement or expression assigns before it, where the variable is kept across `await` and no inner statement holds the lambda | JA9007 |
 
 A local constant variable (`final int K = 1;`) stays a constant: it is declared
-before the frame, renamed if its name is used again, and can be used as a `case`
+before the frame under a name of its own (`K$k`), and can be used as a `case`
 label or in a narrowing assignment (`byte b = K;`). Jumps out of copied code that
 must first run that code's `finally` blocks, resource closes or monitor exits wait
 for them, as in Java.
@@ -214,4 +215,4 @@ for them, as in Java.
 | JA0001 | Syntax error |
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA1001–JA1011 | Async/await rules, sections 3–4 |
-| JA9001, JA9004–JA9006 | Restrictions of the current implementation, section 11 (JA9002 and JA9003 are retired) |
+| JA9001, JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9002 and JA9003 are retired) |

@@ -78,6 +78,39 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
+    void capturesAfterAnAssignmentInTheSameStatementAreNotSupportedYet() {
+        assertEquals(List.of("JA9007 4 x", "JA9007 12 y", "JA9007 22 z"), codes("""
+                async CompletableFuture<String> m() {
+                    String x;
+                    await f();
+                    java.util.function.Supplier<String> s = (x = "a") == null ? null : () -> x;
+                    return s.get();
+                }
+                async CompletableFuture<String> n() {
+                    String y;
+                    java.util.function.Supplier<String> s = null;
+                    await f();
+                    switch (y = "a") {
+                        default -> s = () -> y;
+                    }
+                    return s.get();
+                }
+                async CompletableFuture<String> o(Object field) {
+                    String z;
+                    await f();
+                    if (field != null) return switch (field.hashCode()) {
+                        default -> {
+                            z = "set";
+                            java.util.function.Supplier<String> s = () -> z;
+                            yield s.get();
+                        }
+                    };
+                    return "none";
+                }
+                """));
+    }
+
+    @Test
     void localTypesAndNestedAsyncMethodsAreNotSupportedYet() {
         assertEquals(List.of("JA9004 2 class"), codes("""
                 async CompletableFuture<Void> m() {

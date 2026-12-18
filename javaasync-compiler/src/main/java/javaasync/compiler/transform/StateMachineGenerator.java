@@ -108,6 +108,8 @@ public final class StateMachineGenerator {
     private final List<int[]> awaitRanges = new ArrayList<>();
     private final Map<Integer, TerminalNode> terminals = new HashMap<>();
     private final Set<Integer> assignedVariables = new HashSet<>();
+    private final Set<Integer> assignmentTokens = new HashSet<>();
+    private final Set<Integer> reportedCaptures = new HashSet<>();
     private final Map<Integer, List<Replacement>> replacements = new HashMap<>();
 
     private final List<String> fields = new ArrayList<>();
@@ -129,7 +131,6 @@ public final class StateMachineGenerator {
     private final List<String> pendingSnapshots = new ArrayList<>();
     private CopiedStatement copy;
     private int copies;
-    private boolean usesRetval;
     private RenderRoot renderRoot;
     private final Map<Integer, Integer> renderedBy = new HashMap<>();
     private int renders;
@@ -222,7 +223,7 @@ public final class StateMachineGenerator {
         if (usesHandlers) {
             b.append(i2).append("java.lang.Throwable $exception;").append(nl);
         }
-        if ((returnLabel >= 0 || usesRetval) && !method.voidResult()) {
+        if (returnLabel >= 0 && !method.voidResult()) {
             b.append(i2).append(method.resultType()).append(" $retval;").append(nl);
         }
         for (String f : fields) {
@@ -389,15 +390,23 @@ public final class StateMachineGenerator {
             line(statement);
             return;
         }
-        String jump = "$jump" + c.id;
-        gen("int " + jump + " = 0;");
-        gen("$copy" + c.id + ":");
-        gen("{");
-        line(INDENT + statement.replace("\n" + from, "\n" + from + INDENT));
-        gen("}");
-        for (int k = 0; k < c.jumps.size(); k++) {
-            gen("if (" + jump + " == " + (k + 1) + ") { " + c.jumps.get(k) + " }");
+        // $copyN: { $jumpN_1: { $jumpN_2: { STATEMENT break $copyN; } jump 2 } jump 1 }: the last break taken wins.
+        for (String slot : c.slots) {
+            gen(slot);
         }
+        gen("$copy" + c.id + ": {");
+        int m = c.jumps.size();
+        for (int k = 1; k <= m; k++) {
+            gen(INDENT.repeat(k) + "$jump" + c.id + "_" + k + ": {");
+        }
+        String indent = INDENT.repeat(m + 1);
+        line(indent + statement.replace("\n" + from, "\n" + from + indent));
+        gen(indent + "break $copy" + c.id + ";");
+        for (int k = m; k >= 1; k--) {
+            gen(INDENT.repeat(k) + "}");
+            gen(INDENT.repeat(k) + c.jumps.get(k - 1));
+        }
+        gen("}");
     }
 
     /** A copied statement being rendered, with the jumps out of it that wait for its cleanup code. */
@@ -405,6 +414,8 @@ public final class StateMachineGenerator {
         final StatementContext root;
         final int id;
         final List<String> jumps = new ArrayList<>();
+        /** Declarations of the values of deferred returns, one for each, as a return may be abandoned. */
+        final List<String> slots = new ArrayList<>();
 
         CopiedStatement(StatementContext root, int id) {
             this.root = root;
@@ -418,7 +429,7 @@ public final class StateMachineGenerator {
             return "{ " + code + " }";
         }
         copy.jumps.add(code);
-        return "{ $jump" + copy.id + " = " + copy.jumps.size() + "; break $copy" + copy.id + "; }";
+        return "{ break $jump" + copy.id + "_" + copy.jumps.size() + "; }";
     }
 
     /** Whether leaving {@code root} from {@code jump} runs a finally block, resource close or monitor exit. */
@@ -468,33 +479,22 @@ public final class StateMachineGenerator {
 
     /**
      * A constant variable stays a constant, so that it can be used where a constant expression is required (case
-     * labels, narrowing assignments): it is declared before the frame, renamed if its name is used again.
+     * labels, narrowing assignments): it is declared before the frame, with a name of its own.
      */
     private boolean constant(Token name, String type, ParserRuleContext initializer) {
         Variable v = model.declaration(name);
         if (v == null || !v.constant() || initializer == null) {
             return false;
         }
-        String local = v.name();
-        for (int n = 2; isTaken(local, v); n++) {
-            local = v.name() + "$" + n;
+        // Declared at method level, so a '$' name: it must not hide a field or another variable elsewhere.
+        String local = v.name() + "$k";
+        for (int n = 2; constants.containsValue(local); n++) {
+            local = v.name() + "$k" + n;
         }
         constants.put(v.id(), local);
         constantDeclarations.add("final " + (type != null ? type : v.type().orElseThrow()) + " " + local + " = "
                 + render(initializer) + ";");
         return true;
-    }
-
-    private boolean isTaken(String name, Variable constant) {
-        if (constants.containsValue(name)) {
-            return true;
-        }
-        for (Variable other : model.declaredVariables()) {
-            if (other.id() != constant.id() && other.name().equals(name)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private void expressionStatement(ExpressionContext e) {
@@ -528,7 +528,7 @@ public final class StateMachineGenerator {
         if (returnLabel < 0) {
             returnLabel = label();
         }
-        return (method.voidResult() || v.equals(RETVAL) ? "" : RETVAL + " = " + v + ";" + separator)
+        return (method.voidResult() ? "" : RETVAL + " = " + v + ";" + separator)
                 + routedJump(crossed, returnLabel);
     }
 
@@ -1249,8 +1249,9 @@ public final class StateMachineGenerator {
             }
             return primary.identifier() != null && model.isConstantName(e);
         }
-        if (e instanceof JavaAsyncParser.MemberReferenceExpressionContext) {
-            return model.isConstantName(e);
+        if (e instanceof JavaAsyncParser.MemberReferenceExpressionContext m) {
+            // TypeName.Identifier only: a primary before the '.' is evaluated (JLS 15.11.1).
+            return m.identifier() != null && model.isTypeName(m.expression()) && model.isConstantName(e);
         }
         if (e instanceof JavaAsyncParser.CastExpressionContext c) {
             return c.typeType().size() == 1 && CONSTANT_TYPES.contains(plainText(c.typeType(0)))
@@ -1381,6 +1382,19 @@ public final class StateMachineGenerator {
         return type.get();
     }
 
+    /** Whether a declaration or assignment of {@code v} is in tokens {@code from} (inclusive) to {@code to}. */
+    private boolean isAssignedBetween(Variable v, int from, int to) {
+        for (int i = from; i < to; i++) {
+            Token t = tokens.get(i);
+            Variable declared = t.getChannel() == Token.DEFAULT_CHANNEL ? model.declaration(t) : null;
+            if (declared != null && declared.id() == v.id() || assignmentTokens.contains(i)
+                    && model.reference(t) != null && model.reference(t).id() == v.id()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void collectAssignedVariables() {
         for (TerminalNode t : terminals.values()) {
             Variable v = model.reference(t.getSymbol());
@@ -1401,6 +1415,7 @@ public final class StateMachineGenerator {
                             && (u.prefix.getText().equals("++") || u.prefix.getText().equals("--"));
             if (assigned) {
                 assignedVariables.add(v.id());
+                assignmentTokens.add(t.getSymbol().getTokenIndex());
             }
         }
     }
@@ -1418,8 +1433,9 @@ public final class StateMachineGenerator {
                 if (v == null || method.voidResult()) {
                     return copiedJump(r, returnCode(null, " "));
                 }
-                usesRetval = true;
-                return "{ $frame.$retval = " + v + "; " + copiedJump(r, returnCode(RETVAL, " ")) + " }";
+                String slot = "$return" + copy.id + "_" + (copy.jumps.size() + 1);
+                copy.slots.add(method.resultType() + " " + slot + " = null;");
+                return "{ " + slot + " = " + v + "; " + copiedJump(r, returnCode(slot, " ")) + " }";
             });
         }
         forEachStatement(method.body(), s -> {
@@ -1688,6 +1704,13 @@ public final class StateMachineGenerator {
         }
         if (inner != null) {
             return inner;
+        }
+        // The copy below is taken before the code being rendered, so it must not assign the variable first.
+        if (renderRoot != null && isAssignedBetween(v, renderRoot.start, t.getTokenIndex())
+                && reportedCaptures.add(v.id())) {
+            error(DiagnosticCode.CAPTURE_AFTER_ASSIGNMENT, t, "'" + v.name() + "' is captured here after it is"
+                    + " assigned in the same statement or expression, which is not supported yet; assign it in a"
+                    + " statement of its own");
         }
         return snapshotNames.computeIfAbsent(v.id(), id -> {
             String name = v.name() + "$c" + snapshots++;

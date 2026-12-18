@@ -45,7 +45,8 @@ class EquivalenceTest {
             import java.util.function.Supplier;
             import java.util.stream.Collectors;
 
-            @SuppressWarnings({"fallthrough", "try"}) // scenarios fall through and leave resources unused
+            @SuppressWarnings({"fallthrough", "try", "static"}) // scenarios fall through, leave resources unused
+            // and read a static field through an instance
             public class Case {
                 public final List<String> log = Collections.synchronizedList(new ArrayList<>());
                 public boolean delayed;
@@ -841,6 +842,88 @@ class EquivalenceTest {
                 Enum<?> e = Color.RED;
                 String n = e.getDeclaringClass().getSimpleName();
                 return await v(n) + e.name();
+                """);
+        // Found by the second review: overridden deferred jumps, constants.
+        scenario("deferredReturnOverriddenByBreakInFinally", """
+                await v(1);
+                inner: {
+                    try {
+                        if (field != null) return t("a");
+                    } finally {
+                        if (field != null) break inner;
+                    }
+                }
+                return "b";
+                """);
+        scenario("deferredReturnAbandonedByCaughtException", """
+                await v(1);
+                try {
+                    try {
+                        if (field != null) return t("a");
+                    } finally {
+                        if (field != null) throw new IllegalStateException("x");
+                    }
+                } catch (IllegalStateException e) {
+                    t("caught");
+                }
+                return "after";
+                """);
+        scenario("deferredReturnInsideFinallyAbandoned", """
+                await v(1);
+                try {
+                    return t("a");
+                } finally {
+                    inner: {
+                        try {
+                            if (field != null) return t("b");
+                        } finally {
+                            if (field != null) break inner;
+                        }
+                    }
+                }
+                """);
+        scenario("abandonedDeferredReturnKeepsPendingReturn", """
+                try {
+                    return await v("orig");
+                } finally {
+                    try {
+                        try {
+                            if (field != null) return t("a");
+                        } finally {
+                            if (field != null) throw new IllegalStateException("x");
+                        }
+                    } catch (IllegalStateException e) {
+                        await v("caught");
+                    }
+                }
+                """);
+        scenario("deferredContinueOverriddenByBreak", """
+                String s = "";
+                for (int i = 0; i < 3; i++) {
+                    s += await v(i);
+                    inner: {
+                        try {
+                            if (i == 1) continue;
+                        } finally {
+                            if (i == 1) break inner;
+                        }
+                    }
+                    s += "|";
+                }
+                return s;
+                """);
+        scenario("constantFieldThroughInstanceIsEvaluated", """
+                String s = "" + Integer.valueOf(n(1)).MAX_VALUE + await v("x");
+                return s;
+                """);
+        scenario("localConstantDoesNotShadowFieldOutsideItsBlock", """
+                String s = "";
+                {
+                    final String field = "c";
+                    s += field + await v("");
+                }
+                Supplier<Object> f = () -> field;
+                return s + field + f.get();
                 """);
         scenario("catchThrowable", """
                 try {
