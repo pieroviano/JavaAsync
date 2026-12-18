@@ -117,16 +117,134 @@ They run before any production code.
 | S4 | Is javac analysis fast enough per keystroke? | Time `JavacAttribution` on a 500-line `.jasync` file with a Spring-sized classpath, cold and warm, reusing one `JavacFileManager`. | Analyze only the changed method body with the rest of the class as stubs, or debounce longer and show syntax errors first. |
 | S5 | Which Java runtime runs the server? It needs `jdk.compiler`. Does the JRE embedded in redhat.java include it? | Inspect the embedded runtime's `release` and `java --list-modules`. | Require a JDK 17+ (setting `javaasync.jdk.home`, then `JAVA_HOME`, then `java.jdt.ls.java.home`) and report a clear error. |
 
+### Phase 0 results
+
+Run on 2026-12-18 on Windows 11 with VS Code 1.148.0, redhat.java 1.59.0 (jdt.ls 1.64.0, embedded
+JRE 25.0.5), vscode-java-debug 0.60.1 (java-debug 0.53.2), and JDK 17.0.21 / 25.0.5. The spike code
+was throw-away and is not in the repository. Live VS Code checks ran the installed VS Code with a
+scratch test extension (`--extensionTestsPath`, separate user-data and extensions folders).
+The first live run ended after 13 s, before jdt.ls was ready, for an unknown reason. The four
+runs after it completed normally; extension tests in phase 3 should allow for this.
+
+**S1 --- confirmed (live).** A scratch Maven plugin, goal `generate` bound to `generate-sources`,
+that writes `target/generated-sources/javaasync/demo/Gen.java` and calls
+`project.addCompileSourceRoot`, with embedded `META-INF/m2e/lifecycle-mapping-metadata.xml`
+(`runOnIncremental` and `runOnConfiguration` true, no groupId/artifactId in the filter):
+-   On import, jdt.ls ran the goal: `Gen.java` existed, the folder was listed as a source path
+    (`java.project.getSettings`, `java.project.listSourcePaths`), and `Main.java` calling `Gen.hello()`
+    had no errors.
+-   Rewriting `Gen.java` with plain file I/O from outside VS Code (renaming `hello` to `hello2`) produced
+    the error in `Main.java` within about 2 s; restoring the file cleared it within 1--2 s (polled every second).
+-   Deleting `Gen.java` made jdt.ls's incremental build run the goal again, which recreated it.
+-   jdt.ls compiles into the Maven output folder (`outputPath` = `target/classes`), and a debug launch
+    of a class whose source is in the generated folder ran (see S2).
+-   Not tested: Plexus `BuildContext` (the spike did not use it and did not need it), a multi-module
+    project, and Gradle. The redhat.java setting `java.project.sourcePaths` states that it does not
+    affect Maven or Gradle projects, so the fallback in the table applies only to unmanaged folders.
+
+**S2 --- confirmed (live), with conditions.** A `.jasync` file was compiled with the existing CLI, the
+generated Java was put in the generated-sources folder of a Maven project open in VS Code, and after
+jdt.ls compiled it, an SMAP (default stratum `JavaAsync`, file path
+`src/main/jasync/demo/Hello.jasync`, hand-written line map) was injected with ASM into the ECJ class files.
+A scratch extension contributing `breakpoints: [{language: "jasync"}]` set a breakpoint on a `.jasync` line
+and started a `java` launch:
+-   VS Code sent `setBreakpoints` for the `.jasync` source to java-debug; the breakpoint was verified and hit.
+    java-debug finds the class by parsing the `.jasync` file with JDT's recovering parser
+    (`BreakpointLocationLocator` resolves `demo.Hello` despite `async`/`await` syntax errors; also checked
+    offline), then calls `Method.locationsOfLine(int)`, which uses the class's default stratum.
+-   Stack frames showed `Hello.jasync` with source lines (inside the state-machine lambda, `run` and
+    `main`), and the path resolved to the file in `src/main/jasync`: java-debug uses
+    `sourcePaths(null)` and the default stratum, and the project-relative SMAP path was found by the
+    project source container. A package-relative path (`demo/Hello.jasync`) was not tried in VS Code.
+-   Step over from the breakpoint stopped on a generated line the hand-written SMAP did not map, shown
+    with line 0 and no source. The real source map must map **every** generated line, including the
+    state-machine scaffolding, or stepping shows "unknown source".
+-   Control run without SMAP: java-debug reported the `.jasync` breakpoint as verified, but it never hit
+    (it was bound to line 10 of the generated Java). "Verified" therefore proves nothing; tests must check hits.
+-   JDI alone (javac-compiled class with the same SMAP): `defaultStratum` = `JavaAsync`, breakpoints by
+    `.jasync` line bind and hit, frames report `Hello.jasync` lines.
+-   Inferred, not tested: with default stratum `JavaAsync`, breakpoints set in the generated `.java`
+    file no longer bind at the right lines, because java-debug always uses the default stratum.
+    Hot code replace with injected classes was not tested.
+-   ECJ output has no SMAP. It only worked because the spike injected after jdt.ls's build; every jdt.ls
+    rebuild of the class drops the attribute again.
+
+**S3 --- confirmed (live).** `java.execute.workspaceCommand` → `java.project.getClasspaths` with
+arguments `(uri, JSON.stringify({scope: "runtime" | "test"}))` returns
+`{projectRoot, classpaths, modulepaths}`; redhat.java also exports it as `api.getClasspaths(uri, {scope})`
+(extension API 0.14), with an `onDidClasspathUpdate` event.
+-   It works for a `.jasync` file URI (returns the owning Maven project), the project folder, and an
+    unmanaged folder (returns its `lib/*.jar` and a `bin` folder in jdt.ls's workspace storage).
+-   The result includes the project's own output folder (`target/classes`); the test scope adds
+    `target/test-classes`. Source roots come from `java.project.getSettings` with the key
+    `org.eclipse.jdt.ls.core.sourcePaths`.
+-   Correction to the table: vscode-java-test 0.47.0 does not call it; redhat.java itself (Lombok support)
+    and vscode-java-dependency do. The `classpath.txt` fallback is not needed.
+
+**S4 --- confirmed, provided the file manager is reused.** A generated 615-line `.jasync` file with
+35 async methods (loops, try/catch, two awaits each, Spring and Jackson types) against a 111-jar
+Spring Boot 3.4 classpath (web, webflux, data-jpa, test), timed in one JVM on JDK 25 (JDK 17 and the
+embedded JRE gave similar numbers):
+
+| Measurement | Cold (first call) | Warm |
+|---|---|---|
+| `JavaAsyncCompiler.compile` (whole pipeline, new file manager per call, as today) | 2.6 s (8.0 s on the embedded JRE) | 0.63--0.75 s |
+| `JavacAttribution.attribute` alone (new file manager per call) | --- | 0.5--0.64 s |
+| Parse + validate + desugar (ANTLR) | --- | 25--55 ms |
+| javac parse + analyze of the desugared view, **one reused** `StandardJavaFileManager` | 0.3--0.4 s (first call on the new file manager) | 85--130 ms |
+| Same, new file manager per call | --- | 280--370 ms |
+
+-   Only the first row is a true cold start; the other rows ran after it in the same JVM.
+-   Reusing the file manager (the jar index of the classpath) saves about 200--250 ms per analysis. With
+    it, front end plus javac is about 120--170 ms warm, within the 500 ms diagnostics budget.
+-   Not measured separately: the semantic-model `Collector`, estimated at about 150--200 ms from the
+    difference between rows 2 and 5 (inferred); and state-machine generation, about 100 ms
+    (difference between rows 1 and 2). Neither is needed per keystroke for diagnostics alone.
+-   The phase 1 IDE API must keep one file manager per classpath and invalidate it when the classpath
+    changes. The server should warm up once at start, because the first call is slow.
+
+**S5 --- confirmed.** The JRE embedded in redhat.java 1.59.0 (`jre/25.0.5.1-win32-x86_64`, Eclipse JustJ)
+lists `jdk.compiler` in its `release` file and in `java --list-modules`, and the JavaAsync compiler ran
+end to end on it (`ToolProvider.getSystemJavaCompiler()` non-null; S4 numbers).
+-   Only the platform-specific redhat.java packages embed a JRE. The folder layout is not an API and changes
+    with each JRE update. The server therefore looks for a runtime in this order: `javaasync.jdk.home`,
+    `java.jdt.ls.java.home`, the embedded JRE (`<redhat.java>/jre/*/bin/java`), then `JAVA_HOME`,
+    and checks for `jdk.compiler` before starting.
+-   Not checked: the embedded JRE on Linux and macOS packages.
+
+**Decisions**
+
+-   **Debugging: plan A (SMAP) for Maven builds and VS Code runs.**
+    -   The Maven plugin injects the SMAP at `process-classes`.
+    -   In VS Code, the extension (through the language server) re-injects the SMAP into the classes
+        jdt.ls writes to `target/classes` after each build.
+    -   Plan A is the only plan that gives `.jasync` stack frames, and S2 showed java-debug needs no changes.
+    -   Plan B (breakpoint mirroring) stays a documented fallback, built only if phase 5 shows that
+        injecting after jdt.ls builds is unreliable (a launch racing the injection, hot code replace).
+-   **SMAP content:** default stratum `JavaAsync`, the file path relative to the project root
+    (`src/main/jasync/...`), and every generated line mapped, including scaffolding.
+-   **Module layout:** as proposed, plus one module for the class-file step:
+    -   `javaasync-language-server`: a Maven module that depends on the compiler and lsp4j.
+    -   `javaasync-maven-plugin`: a Maven module, packaging `maven-plugin`, with embedded
+        `META-INF/m2e/lifecycle-mapping-metadata.xml` as tested in S1.
+    -   `javaasync-smap`: a small Maven module with the ASM-based `SourceDebugExtension` injector, used by
+        the Maven plugin and the language server. The compiler stays free of ASM: it only produces the
+        SMAP text (phase 1).
+    -   `vscode/`: the TypeScript extension, built with npm, outside the Maven reactor.
+
 ## 5. Implementation phases
 
 ### Phase 0 --- Spikes and decisions
 
--   [ ] Run spikes S1–S5 and record the results in this file.
--   [ ] Decide the debugging strategy: SMAP or breakpoint mirroring.
--   [ ] Decide the layout of the repository's new modules. Proposed:
+-   [x] Run spikes S1–S5 and record the results in this file (section 4, "Phase 0 results").
+-   [x] Decide the debugging strategy: SMAP or breakpoint mirroring.
+    -   Plan A (SMAP) for both Maven builds and VS Code runs. Plan B is a fallback only (see the decisions in section 4).
+-   [x] Decide the layout of the repository's new modules. Proposed:
     -   `javaasync-language-server`: a Maven module that depends on the compiler and lsp4j;
     -   `javaasync-maven-plugin`: a Maven module;
     -   `vscode/`: the TypeScript extension, built with npm, so not part of the Maven reactor.
+
+    Decided as proposed, plus `javaasync-smap` (the ASM-based SMAP injector shared by the plugin and the server).
 
 ### Phase 1 --- Compiler support for tools
 
@@ -171,6 +289,7 @@ Done when: the API is covered by unit tests, and the existing 139 tests still pa
     project import and on incremental builds (per S1).
 -   [ ] Write the resolved classpath to `target/javaasync/classpath.txt` for the language
     server, if S3 fails.
+    -   Not needed: S3 succeeded, the extension gets the classpath from `java.project.getClasspaths`.
 -   [ ] Integration tests with `maven-invoker-plugin`:
     -   a mixed project where a `.java` caller uses a `.jasync` async method;
     -   `mvn test` passes;
