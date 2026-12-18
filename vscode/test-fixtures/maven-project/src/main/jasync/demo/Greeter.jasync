@@ -1,0 +1,11 @@
+package demo;
+
+import java.util.concurrent.CompletableFuture;
+
+public class Greeter {
+
+    public async CompletableFuture<String> greetAsync(String name) {
+        String prefix = await CompletableFuture.completedFuture("Hello, ");
+        return prefix + name;
+    }
+}

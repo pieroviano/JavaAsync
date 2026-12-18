@@ -1,0 +1,190 @@
+{
+  "name": "javaasync",
+  "displayName": "JavaAsync",
+  "description": "async/await for Java: .jasync editing with diagnostics as you type, generated Java on save, and Java interop through the Java extension.",
+  "version": "0.2.0",
+  "publisher": "javaasync",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "main": "./out/extension.js",
+  "extensionDependencies": [
+    "redhat.java"
+  ],
+  "activationEvents": [
+    "onLanguage:jasync",
+    "workspaceContains:**/*.jasync"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "jasync",
+        "aliases": [
+          "JavaAsync",
+          "jasync"
+        ],
+        "extensions": [
+          ".jasync"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/jasync-light.svg",
+          "dark": "./images/jasync-dark.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "jasync",
+        "scopeName": "source.jasync",
+        "path": "./syntaxes/jasync.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.javadoc": "javadoc"
+        }
+      }
+    ],
+    "snippets": [
+      {
+        "language": "jasync",
+        "path": "./snippets/jasync.code-snippets.json"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "jasync"
+      }
+    ],
+    "commands": [
+      {
+        "command": "javaasync.showGeneratedJava",
+        "title": "Show Generated Java",
+        "category": "JavaAsync"
+      },
+      {
+        "command": "javaasync.openSource",
+        "title": "Open JavaAsync Source of Generated File",
+        "category": "JavaAsync"
+      },
+      {
+        "command": "javaasync.regenerateAll",
+        "title": "Regenerate All",
+        "category": "JavaAsync"
+      },
+      {
+        "command": "javaasync.restartServer",
+        "title": "Restart Language Server",
+        "category": "JavaAsync"
+      },
+      {
+        "command": "javaasync.showOutput",
+        "title": "Show Output",
+        "category": "JavaAsync"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "javaasync.showGeneratedJava",
+          "when": "resourceLangId == jasync",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "javaasync.showGeneratedJava",
+          "when": "editorLangId == jasync"
+        },
+        {
+          "command": "javaasync.openSource",
+          "when": "editorLangId == java"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "JavaAsync",
+      "properties": {
+        "javaasync.jdk.home": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "scope": "machine-overridable",
+          "markdownDescription": "A JDK 25 or later (a JDK, not a JRE: it needs the `jdk.compiler` module) that runs the language server. If empty, the extension tries `java.jdt.ls.java.home`, the Java runtime that comes with the Java extension, and `JAVA_HOME`, in this order."
+        },
+        "javaasync.server.vmargs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "machine-overridable",
+          "markdownDescription": "Extra JVM arguments for the language server, for example `-Xmx1g`."
+        },
+        "javaasync.server.debounce": {
+          "type": "number",
+          "default": 300,
+          "minimum": 0,
+          "markdownDescription": "Milliseconds between the last keystroke and the analysis that produces diagnostics. Applies when the server starts."
+        },
+        "javaasync.generate.onSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Write the generated Java when a `.jasync` file without errors is saved. The server always does it; turn this off to only get diagnostics (`JavaAsync: Regenerate All` still generates)."
+        },
+        "javaasync.generatedFolder.addToSourcePaths": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "In a folder without a build tool (no `pom.xml`, no Gradle), offer to add the generated Java folder to `java.project.sourcePaths`, so that Java files see the generated classes."
+        },
+        "javaasync.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces the communication with the language server in the JavaAsync output channel."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "files.readonlyInclude": {
+        "**/generated-sources/javaasync/**": true,
+        "**/generated-test-sources/javaasync/**": true
+      }
+    }
+  },
+  "scripts": {
+    "copy-server": "node scripts/copy-server.mjs",
+    "build-server": "node scripts/copy-server.mjs --build",
+    "compile": "tsc --noEmit -p .",
+    "bundle": "node esbuild.mjs",
+    "build": "npm run compile && npm run bundle && npm run copy-server",
+    "watch": "node esbuild.mjs --watch",
+    "build:tests": "tsc -p tsconfig.test.json",
+    "test:unit": "npm run build:tests && mocha \"out-test/test/unit/**/*.test.js\"",
+    "test:integration": "npm run build && npm run build:tests && node out-test/test/runTest.js",
+    "test": "npm run test:unit && npm run test:integration"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.0",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "^2.5.0",
+    "esbuild": "^0.25.0",
+    "mocha": "^11.0.0",
+    "typescript": "^5.6.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.2.0"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

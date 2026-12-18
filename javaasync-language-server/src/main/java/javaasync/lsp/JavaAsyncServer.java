@@ -307,6 +307,10 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
             }
             Project project = projects.forFile(params.uri());
             Path java = outputFor(project, params.uri(), source);
+            if (java != null && !Files.isRegularFile(java)) {
+                // Not generated yet, or the build folder was cleaned: do it now (nothing is written for a document with errors).
+                java = generate(project, params.uri(), source).orElse(null);
+            }
             if (java == null || !Files.isRegularFile(java)) {
                 return null;
             }

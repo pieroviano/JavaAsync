@@ -300,6 +300,21 @@ class ServerTest {
     }
 
     @Test
+    void generatedLocationGeneratesAMissingFile() throws Exception {
+        h.open(uri, GOOD);
+        Protocol.LineLocation gen = h.remote.generatedLocation(new LineParams(uri, 7)).get(60, TimeUnit.SECONDS);
+        assertNotNull(gen);
+        assertTrue(Files.exists(generatedJava()));
+    }
+
+    @Test
+    void generatedLocationOfADocumentWithErrorsIsNull() throws Exception {
+        h.open(uri, TYPE_ERROR);
+        assertNull(h.remote.generatedLocation(new LineParams(uri, 7)).get(60, TimeUnit.SECONDS));
+        assertFalse(Files.exists(generatedJava()));
+    }
+
+    @Test
     void sourceLocationWorksForFilesFromAnEarlierSession() throws Exception {
         h.open(uri, GOOD);
         h.save(uri);

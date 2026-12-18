@@ -1,0 +1,37 @@
+{
+  "Async method": {
+    "prefix": "asyncm",
+    "body": [
+      "${1:public} async CompletableFuture<${2:String}> ${3:name}(${4}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "An async method returning CompletableFuture"
+  },
+  "Await into a variable": {
+    "prefix": "awaitv",
+    "body": "var ${1:result} = await ${2:expression};",
+    "description": "var x = await ...;"
+  },
+  "Async main-style entry": {
+    "prefix": "asyncvoid",
+    "body": [
+      "${1:public} async CompletableFuture<Void> ${2:name}(${3}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "An async method with no result"
+  },
+  "Await in try/catch": {
+    "prefix": "awaittry",
+    "body": [
+      "try {",
+      "\tvar ${1:result} = await ${2:expression};",
+      "\t$0",
+      "} catch (${3:Exception} e) {",
+      "\t",
+      "}"
+    ],
+    "description": "Awaiting inside try/catch"
+  }
+}

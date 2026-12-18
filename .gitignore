@@ -10,3 +10,11 @@ target/
 # IDE files
 .idea/
 *.iml
+
+# VS Code extension
+vscode/node_modules/
+vscode/out/
+vscode/out-test/
+vscode/server/
+vscode/.vscode-test/
+*.vsix

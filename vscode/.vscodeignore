@@ -1,0 +1,11 @@
+**
+!out/extension.js
+!out/extension.js.map
+!server/*.jar
+!syntaxes/**
+!snippets/**
+!images/**
+!language-configuration.json
+!package.json
+!README.md
+!CHANGELOG.md

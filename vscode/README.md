@@ -1,0 +1,62 @@
+# JavaAsync for Visual Studio Code
+
+Edit `.jasync` files (Java with `async`/`await`) in VS Code, next to `.java` files.
+
+- Syntax highlighting: Java, plus `async` and `await`. Snippets `asyncm`, `awaitv`, `asyncvoid`, `awaittry`.
+- Errors as you type (300 ms after the last keystroke), with links from the `JAxxxx` codes to the
+  [diagnostic codes](../docs/language-spec.md#diagnostic-codes).
+- **Generate on save**: a `.jasync` file without errors is translated to Java in
+  `target/generated-sources/javaasync` (`target/generated-test-sources/javaasync` for `src/test/jasync`), the
+  folder that the Maven plugin uses. The Java extension compiles it, so Java files get completion and errors for
+  async classes, and **Run**, **Debug** and **Test** work.
+  The Java of a file with errors is not touched: Java files see the last good version.
+- Generated files are read-only (`files.readonlyInclude`) and carry a "Generated from X.jasync" banner (a
+  CodeLens) that opens the source at the matching line.
+- Commands (category `JavaAsync`): **Show Generated Java** (beside the source, cursor kept in step),
+  **Regenerate All**, **Restart Language Server**, **Show Output**.
+
+## Requirements
+
+- The Java extension (`redhat.java`): the extension depends on it. It supplies the class path of the project.
+- A **JDK 25 or later** to run the language server. The extension looks for it, in this order, in the setting
+  `javaasync.jdk.home`, `java.jdt.ls.java.home`, the runtime embedded in the Java extension (only in its
+  platform-specific packages), and `JAVA_HOME`. A runtime without the `jdk.compiler` module is skipped.
+- For Maven projects: `javaasync-maven-plugin` in the build, so that `mvn` produces the same Java
+  (see [docs/build-integration.md](../docs/build-integration.md)). The sample in
+  [test-fixtures/maven-project](test-fixtures/maven-project/pom.xml) shows the configuration.
+- In a folder without Maven or Gradle, the generated folder must be a Java source path. The extension offers to
+  add it to `java.project.sourcePaths` (setting `javaasync.generatedFolder.addToSourcePaths`).
+
+## Settings
+
+| Setting | Meaning |
+|---|---|
+| `javaasync.jdk.home` | JDK 25+ for the server |
+| `javaasync.server.vmargs` | extra JVM arguments for the server |
+| `javaasync.server.debounce` | delay in ms between typing and analysis (default 300) |
+| `javaasync.trace.server` | `off`, `messages` or `verbose`: protocol trace in the `JavaAsync` output |
+| `javaasync.generatedFolder.addToSourcePaths` | offer to add the generated folder to `java.project.sourcePaths` |
+
+The `JavaAsync` output channel shows the server's log. If the server dies it is started again after 1, 2, 4, ...
+seconds (at most 30), and the extension gives up after five failures in a row (restart it with the command).
+
+## Building and testing
+
+```shell
+# JAVA_HOME must point to a JDK 25+ (it builds the language server with Maven)
+cd vscode
+npm install
+npm run build-server   # Maven: javaasync-language-server, copied to server/
+npm run build          # type check, esbuild bundle to out/extension.js, copy the server jar
+npm test               # unit tests, then the extension tests in VS Code
+```
+
+- `npm run test:unit`: JDK discovery, restart backoff, project layout and the TextMate grammar (the grammar test
+  needs a VS Code installation for its Java grammar and skips itself without one).
+- `npm run test:integration`: starts the installed VS Code (`VSCODE_EXECUTABLE` to choose another; without any, one
+  is downloaded) with the Java extension linked from `~/.vscode/extensions`, on a copy of
+  `test-fixtures/maven-project`. It needs `javaasync-maven-plugin` in the local Maven repository
+  (`./mvnw install -DskipTests` in the repository root) and a few minutes. `JAVAASYNC_TEST_GREP` runs only the
+  matching tests, `JAVAASYNC_KEEP_TEST_DIR=1` keeps the temporary folder.
+
+The extension is not published. `.vscodeignore` is set up for `vsce package` (not run here).

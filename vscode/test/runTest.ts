@@ -1,0 +1,66 @@
+// Starts VS Code with the extension and the Java extension, on a copy of the sample project, and runs test/suite.
+import { runTests } from '@vscode/test-electron';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { findVSCodeExecutable } from './vscodeLocator';
+
+const root = path.resolve(__dirname, '..', '..');
+
+/** A folder of extensions that holds redhat.java (linked from the user's installation, or copied) and nothing else. */
+function prepareExtensionsDir(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  const installed = path.join(os.homedir(), '.vscode', 'extensions');
+  const redhat = fs.existsSync(installed) ? fs.readdirSync(installed).filter((n) => n.startsWith('redhat.java-')).sort().pop() : undefined;
+  if (!redhat) {
+    throw new Error('redhat.java is not installed in ' + installed + ': install it first (code --install-extension redhat.java).');
+  }
+  const link = path.join(dir, redhat);
+  try {
+    fs.symlinkSync(path.join(installed, redhat), link, 'junction');
+  } catch {
+    fs.cpSync(path.join(installed, redhat), link, { recursive: true });
+  }
+}
+
+async function main(): Promise<void> {
+  // The real path: the Java server reports diagnostics under it, not under a short 8.3 name.
+  const work = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'javaasync-vscode-test-')));
+  const workspace = path.join(work, 'maven-project');
+  fs.cpSync(path.join(root, 'test-fixtures', 'maven-project'), workspace, { recursive: true });
+  const extensionsDir = path.join(work, 'extensions');
+  prepareExtensionsDir(extensionsDir);
+  const userData = path.join(work, 'user-data');
+  fs.mkdirSync(path.join(userData, 'User'), { recursive: true });
+  fs.writeFileSync(
+    path.join(userData, 'User', 'settings.json'),
+    JSON.stringify({
+      'update.mode': 'none',
+      'telemetry.telemetryLevel': 'off',
+      'redhat.telemetry.enabled': false,
+      'extensions.autoUpdate': false,
+      'workbench.startupEditor': 'none',
+      'security.workspace.trust.enabled': false,
+    }),
+  );
+  try {
+    await runTests({
+      vscodeExecutablePath: findVSCodeExecutable(),
+      extensionDevelopmentPath: root,
+      extensionTestsPath: path.join(__dirname, 'suite', 'index'),
+      extensionTestsEnv: { JAVAASYNC_TEST_WORKSPACE: workspace },
+      launchArgs: [workspace, '--extensions-dir', extensionsDir, '--user-data-dir', userData, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes'],
+    });
+  } finally {
+    if (!process.env.JAVAASYNC_KEEP_TEST_DIR) {
+      fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 1000 });
+    } else {
+      console.log('Kept ' + work);
+    }
+  }
+}
+
+main().catch((e) => {
+  console.error('The extension tests failed:', e);
+  process.exit(1);
+});

@@ -95,6 +95,12 @@ The `javaasync-maven-plugin` translates `src/main/jasync` and `src/test/jasync` 
 `.java` and `.jasync` files can use each other, and keeps the `.jasync` line numbers for debuggers.
 See [docs/build-integration.md](docs/build-integration.md).
 
+### Visual Studio Code
+
+The extension in [vscode/](vscode/README.md) edits `.jasync` files with errors as you type, writes the generated
+Java on save, and works together with the Java extension (`redhat.java`), so that Java files see the async
+classes. It is not published; build it from source (see its README).
+
 ### Reading and debugging generated code
 
 Each async method becomes a state machine inside the same method, with the same
@@ -141,6 +147,8 @@ JavaAsync/
 ├── javaasync-compiler/      analysis, code generation, CLI (javaasync.compiler.cli.Main)
 ├── javaasync-smap/          writes the debug information (JSR-45 SMAP) into class files
 ├── javaasync-maven-plugin/  Maven goals generate, generate-test, inject-smap, inject-test-smap
+├── javaasync-language-server/  language server (LSP over stdio): diagnostics as you type, Java on save
+├── vscode/                  the Visual Studio Code extension (TypeScript, built with npm, not part of Maven)
 ├── examples/                sample .jasync sources, checked by the tests
 └── docs/                    language-spec.md (the language contract), interop.md (JDK APIs, threads,
                              cancellation), plans/ (project plan)

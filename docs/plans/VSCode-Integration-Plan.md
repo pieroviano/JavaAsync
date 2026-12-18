@@ -395,44 +395,89 @@ only redhat.java (no JavaAsync extension yet) imports it with zero errors in the
 
 ### Phase 3 --- VS Code extension: minimum viable integration
 
--   [ ] Extension skeleton in `vscode/`:
+-   [x] Extension skeleton in `vscode/`:
     -   TypeScript, `vscode-languageclient`;
     -   esbuild bundle;
     -   `extensionDependencies: ["redhat.java"]`.
--   [ ] Language contribution:
+-   [x] Language contribution:
     -   language id `jasync`, extension `.jasync`, with an icon;
     -   language configuration (brackets, comments, indentation rules copied from Java);
     -   TextMate grammar that includes `source.java` and adds the `async` modifier and
         `await` operator scopes;
     -   snippets (`asyncm`: async method; `awaitv`: `var x = await ...;`).
--   [ ] Language server process:
+-   [x] Language server process:
     -   the extension bundles the server jar and starts it with the JDK found per S5;
     -   it restarts the server on crash, with backoff;
     -   output channel `JavaAsync` and a trace setting.
--   [ ] **Diagnostics as you type**:
+-   [x] **Diagnostics as you type**:
     -   debounced at about 300 ms;
     -   JA codes link to `language-spec.md#diagnostic-codes` through `codeDescription`.
--   [ ] **Generate on save**:
+-   [x] **Generate on save**:
     -   the server writes the generated Java into the folder the build uses (from S1),
         only when the file has no errors;
     -   jdt.ls picks the change up and Java callers are re-checked.
+
+    Done as follows: the server writes `Name.java`, `Name.java.jasyncmap` and `Name.java.smap` (the same files
+    and content as the Maven plugin) to `target/generated-sources/javaasync` (`generated-test-sources` for test
+    sources), and does not rewrite a file whose content is unchanged. The restrictions that only generation
+    finds (JA9xxx) are published as diagnostics after a save and forgotten at the next edit.
+    `Regenerate All` also deletes generated files (by the marker) that no source produces any more.
     -   The same path serves projects without a build tool: the generated folder is added
         to `java.project.sourcePaths`.
--   [ ] **Generated-file experience**:
+-   [x] **Generated-file experience**:
     -   `files.readonlyInclude` for the generated folder;
     -   an editor banner or CodeLens "Generated from Foo.jasync --- open source";
     -   optional `search.exclude`.
--   [ ] Commands:
+
+    Done, with two differences. `files.readonlyInclude` is set through `configurationDefaults` of the extension, not
+    by editing the user's settings. `search.exclude` is **not done** (it was optional). For a folder without a
+    build tool the extension does not change `java.project.sourcePaths` on its own: it asks once per folder
+    (and, when the setting is empty, adds `src/main/java` or `src` with it, because the setting replaces what
+    Java would find by itself). That prompt has no automated test.
+-   [x] Commands:
     -   `JavaAsync: Show Generated Java` (side by side, cursor synchronized through the source map);
     -   `JavaAsync: Regenerate All`;
     -   `JavaAsync: Restart Language Server`.
--   [ ] Tests:
+-   [x] Tests:
     -   extension tests with `@vscode/test-electron`, on a sample workspace in `vscode/test-fixtures`;
     -   language server tests in-process with lsp4j.
 
 Done when: in a sample Maven project, the user writes a `.jasync` file and sees its errors
 live, then saves. A Java class calling it gets completion and compiles, and **Run** and
 **Debug** work, with stepping in the generated Java for now.
+
+Done as follows (details):
+
+-   **Server** (`javaasync-language-server`): lsp4j 1.0.0 over stdio; a shaded jar
+    `javaasync-language-server-<version>-all.jar`. Besides LSP it has `javaasync/configure` (projects, class
+    paths, folders), `javaasync/generateAll`, `javaasync/generatedLocation` and `javaasync/sourceLocation`
+    (source and generated lines in both directions, from the `.jasyncmap` files). All compiler work runs on one
+    thread. Diagnostics are debounced (default 300 ms, `--debounce=`); a change in one document refreshes the other
+    open documents of its project. Each project has one class path, the test scope (so a main source can see test
+    classes; the build catches that). `javaasync.lsp.ServerTest` has 24 tests over a real JSON-RPC connection
+    (in-process pipes).
+-   **Class path:** the extension asks redhat.java (`api.getClasspaths(uri, {scope: 'test'})`, spike S3) once its
+    server is ready, per project folder (nearest `pom.xml`/Gradle/`.classpath` above a `.jasync` file), and again on
+    `onDidClasspathUpdate`. Until then the server analyzes without a class path.
+-   **Extension** (`vscode/`): TypeScript, esbuild bundle, `vscode-languageclient` 9. The server jar is copied from the
+    Maven build into `server/` by `npm run build` (needs `npm run build-server` once, JDK 25). JDK discovery is
+    `src/jdk.ts` (S5); restarts with backoff 1, 2, 4 ... 30 s, five failures in a row; output channel `JavaAsync`;
+    `javaasync.trace.server`.
+-   **Not in Phase 3:** hover, completion, definition (Phase 4); debugging glue (Phase 5; only the `breakpoints`
+    contribution for `jasync` is already there, as in spike S2). The server does not watch the file system for
+    changes of `.jasync` files outside the editor, except for the `didChangeWatchedFiles` events that the client
+    sends; and the generation of one document compiles all documents (slow for very large projects).
+-   **Tests that ran** (Windows, JDK 25, VS Code 1.148.0, redhat.java 1.59.0): `ServerTest`; `npm run test:unit`
+    (19, including the grammar against VS Code's own Java grammar); `npm run test:integration` (10 tests in a real
+    VS Code: diagnostics with code links, syntax errors, generate on save, banner, open source, show generated Java
+    beside, regenerate all, Java caller compiles against the generated class and breaks and recovers when the
+    method is renamed, restart command, restart after killing the server process). Not tested: Linux and macOS,
+    multi-root workspaces, multi-module Maven projects, Gradle, a folder without a build tool.
+-   **Run and Debug** from VS Code were not exercised in an automated test in this phase; only that Java compiles against
+    the generated classes (which is what they run). Debugging in `.jasync` files is Phase 5.
+-   **Test notes:** `vscode.executeCodeLensProvider` fails with "Illegal argument" in VS Code 1.148, so the test calls
+    the provider directly. Diagnostics of the Java server come under the real path of a file, not under a
+    Windows 8.3 short name, so the test folder is created under the real path.
 
 ### Phase 4 --- Language features inside `.jasync`
 

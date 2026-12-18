@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "JavaAsync",
+  "scopeName": "source.jasync",
+  "patterns": [
+    { "include": "source.java" }
+  ],
+  "injections": {
+    "L:source.jasync - (comment | string | meta.embedded.block.javadoc)": {
+      "patterns": [
+        { "include": "#async-modifier" },
+        { "include": "#await-operator" }
+      ]
+    }
+  },
+  "repository": {
+    "async-modifier": {
+      "comment": "async before a method's other modifiers, type or type parameters; not a name used in an expression",
+      "match": "(?<![\\w$.])async(?![\\w$])(?=\\s+[A-Za-z_$<@]|\\s*$)",
+      "name": "storage.modifier.async.jasync"
+    },
+    "await-operator": {
+      "comment": "await followed by the operand; not a name that is assigned, called without space or accessed",
+      "match": "(?<![\\w$.])await(?![\\w$])(?=\\s+[\\w$(\"'!~+\\-\\[{@]|\\s*$)",
+      "name": "keyword.control.await.jasync"
+    }
+  }
+}

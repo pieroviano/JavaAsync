@@ -1,0 +1,206 @@
+import * as assert from 'assert';
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import type { JavaAsyncApi } from '../../src/extension';
+import { GeneratedCodeLensProvider } from '../../src/generated';
+
+const workspace = process.env.JAVAASYNC_TEST_WORKSPACE as string;
+const greeter = vscode.Uri.file(path.join(workspace, 'src', 'main', 'jasync', 'demo', 'Greeter.jasync'));
+const main = vscode.Uri.file(path.join(workspace, 'src', 'main', 'java', 'demo', 'Main.java'));
+const generated = vscode.Uri.file(path.join(workspace, 'target', 'generated-sources', 'javaasync', 'demo', 'Greeter.java')).fsPath;
+
+async function waitFor<T>(what: string, check: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 90000, details?: () => string): Promise<T> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value) {
+      return value;
+    }
+    if (Date.now() > end) {
+      throw new Error(`Timed out waiting for ${what}${details ? ': ' + details() : ''}`);
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+async function replaceAll(uri: vscode.Uri, text: string): Promise<vscode.TextDocument> {
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const edit = new vscode.WorkspaceEdit();
+  edit.replace(uri, new vscode.Range(0, 0, doc.lineCount, 0), text);
+  assert.ok(await vscode.workspace.applyEdit(edit));
+  return doc;
+}
+
+const errors = (uri: vscode.Uri) => vscode.languages.getDiagnostics(uri).filter((d) => d.severity === vscode.DiagnosticSeverity.Error);
+
+describe('JavaAsync extension', function () {
+  let api: JavaAsyncApi;
+  let original: string;
+
+  before(async function () {
+    const ext = vscode.extensions.getExtension('javaasync.javaasync');
+    assert.ok(ext, 'the extension is installed in the test host');
+    api = (await ext.activate()) as JavaAsyncApi;
+    original = fs.readFileSync(greeter.fsPath, 'utf8');
+  });
+
+  afterEach(async () => {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors', { rejectResultsOnDirty: false });
+    fs.writeFileSync(greeter.fsPath, original);
+  });
+
+  it('registers the jasync language and its contributions', async () => {
+    assert.ok((await vscode.languages.getLanguages()).includes('jasync'));
+    const doc = await vscode.workspace.openTextDocument(greeter);
+    assert.strictEqual(doc.languageId, 'jasync');
+    const commands = await vscode.commands.getCommands(true);
+    for (const c of ['javaasync.showGeneratedJava', 'javaasync.regenerateAll', 'javaasync.restartServer', 'javaasync.openSource']) {
+      assert.ok(commands.includes(c), c);
+    }
+    const readonly = vscode.workspace.getConfiguration('files').get<Record<string, boolean>>('readonlyInclude', {});
+    assert.strictEqual(readonly['**/generated-sources/javaasync/**'], true);
+  });
+
+  it('starts the language server on a JDK', async () => {
+    await api.whenRunning();
+    assert.strictEqual(api.state(), 'running');
+    const jdk = api.jdk();
+    assert.ok(jdk && jdk.version >= 25, 'a runtime was found: ' + JSON.stringify(jdk));
+    assert.ok(fs.existsSync(jdk.java));
+  });
+
+  it('shows errors while typing, with a link to the diagnostic codes, and clears them', async () => {
+    await api.whenRunning();
+    const doc = await vscode.workspace.openTextDocument(greeter);
+    await vscode.window.showTextDocument(doc);
+    await replaceAll(greeter, original.replace('return prefix + name;', 'return 42;'));
+    assert.ok(doc.isDirty, 'nothing was saved');
+    const d = await waitFor('a type error', () => errors(greeter)[0]);
+    const code = d.code as { value: string; target: vscode.Uri };
+    assert.strictEqual(code.value, 'JA0002');
+    assert.ok(code.target.toString().includes('language-spec.md#diagnostic-codes'), String(code.target));
+    assert.strictEqual(d.source, 'javaasync');
+    assert.strictEqual(d.range.start.line, 8);
+
+    await replaceAll(greeter, original);
+    await waitFor('the errors to go', () => errors(greeter).length === 0);
+  });
+
+  it('reports syntax errors of incomplete code', async () => {
+    await api.whenRunning();
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(greeter));
+    await replaceAll(greeter, original.replace('return prefix + name;', 'return prefix +'));
+    const d = await waitFor('a syntax error', () => errors(greeter).find((e) => (e.code as { value: string })?.value === 'JA0001'));
+    assert.strictEqual((d.code as { value: string }).value, 'JA0001');
+  });
+
+  it('generates Java on save, read-only and with a banner, and opens the source from it', async () => {
+    await api.whenRunning();
+    fs.rmSync(generated, { force: true });
+    const doc = await vscode.workspace.openTextDocument(greeter);
+    await vscode.window.showTextDocument(doc);
+    await replaceAll(greeter, original.replace('Hello, ', 'Hi, '));
+    assert.ok(await doc.save());
+    await waitFor('the generated file', () => fs.existsSync(generated) && fs.readFileSync(generated, 'utf8').includes('Hi, '));
+    const java = fs.readFileSync(generated, 'utf8');
+    assert.ok(java.includes('@javaasync-generated source=Greeter.jasync'));
+    assert.ok(fs.existsSync(generated + '.smap'));
+
+    const genUri = vscode.Uri.file(generated);
+    // vscode.executeCodeLensProvider fails with "Illegal argument" in this VS Code, so ask our provider directly.
+    const genDoc = await vscode.workspace.openTextDocument(genUri);
+    const lenses = new GeneratedCodeLensProvider().provideCodeLenses(genDoc);
+    assert.strictEqual(lenses.length, 1);
+    assert.ok(lenses[0].command?.title.includes('Greeter.jasync'), lenses[0].command?.title);
+
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(genUri));
+    try {
+      await vscode.commands.executeCommand('javaasync.openSource', genUri);
+    } catch (e) {
+      throw new Error('openSource: ' + e);
+    }
+    await waitFor('the source to open', () => vscode.window.activeTextEditor?.document.uri.fsPath === greeter.fsPath);
+  });
+
+  it('shows the generated Java beside the source, at the matching line', async () => {
+    await api.whenRunning();
+    const doc = await vscode.workspace.openTextDocument(greeter);
+    const editor = await vscode.window.showTextDocument(doc);
+    const line = original.split('\n').findIndex((l) => l.includes('return prefix + name;'));
+    editor.selection = new vscode.Selection(line, 0, line, 0);
+    await vscode.commands.executeCommand('javaasync.showGeneratedJava');
+    const shown = await waitFor('the generated file beside', () =>
+      vscode.window.visibleTextEditors.find((e) => e.document.uri.fsPath === generated));
+    assert.notStrictEqual(shown.viewColumn, editor.viewColumn);
+    const text = shown.document.lineAt(shown.selection.active.line).text;
+    assert.ok(text.includes('prefix'), `line ${shown.selection.active.line}: ${text}`);
+  });
+
+  it('regenerates everything on request', async () => {
+    await api.whenRunning();
+    fs.rmSync(generated, { force: true });
+    const result = (await vscode.commands.executeCommand('javaasync.regenerateAll')) as { generated: number } | undefined;
+    assert.ok(result && result.generated >= 1, JSON.stringify(result));
+    await waitFor('the generated file', () => fs.existsSync(generated));
+  });
+
+  it('gives Java callers the generated classes, and rechecks them when the source changes', async function () {
+    await api.whenRunning();
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(greeter));
+    await vscode.commands.executeCommand('javaasync.regenerateAll');
+    const javaDoc = await vscode.workspace.openTextDocument(main);
+    await vscode.window.showTextDocument(javaDoc);
+
+    // The Java server is slow to import the project: a deliberate error proves that it has looked at the file.
+    const mainText = javaDoc.getText();
+    await replaceAll(main, mainText.replace('System.out.println', 'int x = "text"; System.out.println'));
+    await waitFor('the Java server to check Main.java', () => errors(main).find((d) => d.message.includes('String')), 180000, () => JSON.stringify(vscode.languages.getDiagnostics(main).map((d) => d.message)));
+    await replaceAll(main, mainText);
+    await waitFor('Main.java to compile against the generated Greeter', () => errors(main).length === 0, 120000);
+
+    // Rename the method in the source: after saving, the generated class changes and the caller breaks.
+    const doc = await vscode.workspace.openTextDocument(greeter);
+    await replaceAll(greeter, original.replace('greetAsync', 'greetLater'));
+    await doc.save();
+    await waitFor('Main.java to break', () => errors(main).find((d) => d.message.includes('greetAsync')), 120000);
+    await replaceAll(greeter, original);
+    await doc.save();
+    await waitFor('Main.java to compile again', () => errors(main).length === 0, 120000);
+    await vscode.workspace.openTextDocument(main).then((d) => vscode.window.showTextDocument(d));
+    await vscode.commands.executeCommand('workbench.action.files.revert');
+  });
+
+  it('restarts the server on command', async () => {
+    await api.whenRunning();
+    const before = api.client();
+    await vscode.commands.executeCommand('javaasync.restartServer');
+    await api.whenRunning();
+    await waitFor('a new running server', () => api.state() === 'running' && api.client() !== before);
+  });
+
+  it('starts the server again, with backoff, when it dies', async function () {
+    await api.whenRunning();
+    const before = api.client();
+    killServer();
+    await waitFor('the server to restart', () => api.state() === 'running' && api.client() && api.client() !== before, 60000);
+    // It works again.
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(greeter));
+    await replaceAll(greeter, original.replace('return prefix + name;', 'return 42;'));
+    await waitFor('a type error from the new server', () => errors(greeter)[0]);
+  });
+});
+
+/** Kills the language server's process (found by its jar on the command line). */
+function killServer(): void {
+  if (process.platform === 'win32') {
+    execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*javaasync-language-server*' -and $_.Name -like 'java*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+    ]);
+  } else {
+    execFileSync('pkill', ['-f', 'javaasync-language-server']);
+  }
+}

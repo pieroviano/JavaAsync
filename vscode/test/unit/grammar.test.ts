@@ -1,0 +1,84 @@
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as oniguruma from 'vscode-oniguruma';
+import * as vsctm from 'vscode-textmate';
+import { findBuiltinExtensions, findVSCodeExecutable } from '../vscodeLocator';
+
+const root = path.resolve(__dirname, '..', '..', '..');
+
+interface Token {
+  text: string;
+  scopes: string[];
+}
+
+describe('TextMate grammar', function () {
+  this.timeout(30000);
+  let grammar: vsctm.IGrammar;
+
+  before(async function () {
+    const builtin = process.env.VSCODE_BUILTIN_EXTENSIONS ?? findBuiltinExtensions(findVSCodeExecutable(), root);
+    if (!builtin) {
+      this.skip(); // the Java grammar that source.jasync includes belongs to VS Code
+    }
+    const javaGrammar = path.join(builtin, 'java', 'syntaxes', 'java.tmLanguage.json');
+    const wasm = fs.readFileSync(path.join(root, 'node_modules', 'vscode-oniguruma', 'release', 'onig.wasm'));
+    await oniguruma.loadWASM(wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength) as ArrayBuffer);
+    const registry = new vsctm.Registry({
+      onigLib: Promise.resolve({
+        createOnigScanner: (sources: string[]) => new oniguruma.OnigScanner(sources),
+        createOnigString: (s: string) => new oniguruma.OnigString(s),
+      }),
+      loadGrammar: async (scope: string) => {
+        const file = scope === 'source.java' ? javaGrammar : scope === 'source.jasync' ? path.join(root, 'syntaxes', 'jasync.tmLanguage.json') : undefined;
+        return file ? vsctm.parseRawGrammar(fs.readFileSync(file, 'utf8'), file) : null;
+      },
+    });
+    const loaded = await registry.loadGrammar('source.jasync');
+    assert.ok(loaded, 'the grammar loads');
+    grammar = loaded;
+  });
+
+  function tokenize(code: string): Token[][] {
+    let stack = vsctm.INITIAL;
+    return code.split('\n').map((line) => {
+      const result = grammar.tokenizeLine(line, stack);
+      stack = result.ruleStack;
+      return result.tokens.map((t) => ({ text: line.substring(t.startIndex, t.endIndex), scopes: t.scopes }));
+    });
+  }
+
+  const scopesOf = (lines: Token[][], text: string): string[] | undefined => lines.flat().find((t) => t.text === text)?.scopes;
+
+  it('scopes the async modifier on a method', () => {
+    const lines = tokenize('public class A {\n  public async CompletableFuture<String> load() {\n    return null;\n  }\n}');
+    assert.ok(scopesOf(lines, 'async')?.includes('storage.modifier.async.jasync'), JSON.stringify(lines[1]));
+  });
+
+  it('scopes await in an expression', () => {
+    const lines = tokenize('class A {\n  void f() {\n    var x = await fetch();\n    foo(await bar());\n  }\n}');
+    const awaits = lines.flat().filter((t) => t.text === 'await');
+    assert.strictEqual(awaits.length, 2);
+    assert.ok(awaits.every((t) => t.scopes.includes('keyword.control.await.jasync')));
+  });
+
+  it('keeps Java highlighting', () => {
+    const lines = tokenize('class A {\n  String s = "x";\n}');
+    assert.ok(scopesOf(lines, 'class')?.some((s) => s.startsWith('storage.modifier.java')), JSON.stringify(lines[0]));
+    assert.ok(lines[1].some((t) => t.scopes.some((s) => s.startsWith('string.quoted.double.java'))));
+  });
+
+  it('does not scope async or await in comments and strings', () => {
+    const lines = tokenize('class A {\n  // await async x\n  String s = "await it";\n  /* async await y */\n}');
+    for (const t of lines.flat()) {
+      assert.ok(!t.scopes.some((s) => s.endsWith('.jasync') && s !== 'source.jasync'), `${t.text}: ${t.scopes}`);
+    }
+  });
+
+  it('does not scope names that are not the keywords', () => {
+    const lines = tokenize('class A {\n  void f() {\n    int awaiting = 1;\n    asyncCount = 2;\n    x.await();\n  }\n}');
+    for (const t of lines.flat()) {
+      assert.ok(!t.scopes.some((s) => s.endsWith('.jasync') && s !== 'source.jasync'), `${t.text}: ${t.scopes}`);
+    }
+  });
+});
