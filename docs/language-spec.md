@@ -1,8 +1,8 @@
-# JavaAsync language specification (draft, v0.1)
+# JavaAsync language specification (draft, v0.2)
 
 This is the contract for the first release. "Enforced" marks rules the
-compiler checks today; the rest describe what the transformation (phase 3
-onwards) must implement.
+compiler checks today. Section 11 lists the temporary restrictions of the
+current implementation (straight-line async methods, plan phase 3).
 
 ## 1. Source files
 
@@ -49,25 +49,26 @@ public async CompletableFuture<String> getDataAsync() {
 | Not `synchronized`: the lock would be released at the first `await` | JA1006 |
 | With `T` = `Void`, `return;` only; reaching the end completes the future with `null` | JA1007 |
 | With any other `T`, every `return` has a value | JA1008 |
+| Identifiers starting with `$` are not used in the parameters or body (they are reserved for the generated state machine) | JA1011 |
 
-The return type check is by name. Phase 3 confirms through type attribution that
-the name refers to `java.util.concurrent.CompletableFuture`. It also reports an
-async method whose body can complete normally without a value (non-`Void` `T`).
+These checks are by name. Type attribution (section 10) then confirms that the
+return type is `java.util.concurrent.CompletableFuture`, that each returned value
+is assignable to `T`, and that a body with a non-`Void` `T` cannot complete
+normally without returning; violations are reported as JA0002.
 
 ## 4. Await expressions
 
 - The operand must have a static type that is a subtype of
-  `java.util.concurrent.CompletionStage<T>`. This includes `CompletableFuture<T>`
-  and any library type that implements `CompletionStage`. The expression has type
-  `T`. *(Phase 3, needs type attribution.)*
+  `java.util.concurrent.CompletionStage<? extends T>`. This includes
+  `CompletableFuture<T>` and any library type that implements `CompletionStage`.
+  The expression has type `T` (enforced, JA0002).
 - Not allowed (enforced):
   - inside a lambda, even within an async method (JA1009); async lambdas are not
     supported;
   - inside a `synchronized` block (JA1010).
-- Positions that the first transformation does not support are rejected with a
-  diagnostic, never miscompiled. Phase 4 decides on await in conditions, in
-  operands of `&&`, `||` and `?:`, and multiple awaits in one expression.
-  Evaluation order stays left to right, as in Java.
+- Positions that the current transformation does not support are rejected with a
+  diagnostic, never miscompiled (section 11). Evaluation order stays left to
+  right, as in Java.
 
 ## 5. Execution
 
@@ -94,7 +95,8 @@ async method whose body can complete normally without a value (non-`Void` `T`).
 - When the awaited stage completes exceptionally, `await` throws the original
   exception. A `CompletionException` wrapper with a non-null cause is removed, so
   `catch (IOException e)` works as it would around a synchronous call. A cancelled
-  stage throws `CancellationException`.
+  stage throws `CancellationException`; if nothing catches it, the async method's
+  future completes with it, so `isCancelled()` is true on that future as well.
 - Checked exceptions: the body is checked as if the method declared
   `throws Throwable`, and `await` counts as able to throw any exception. Code in
   the body may call methods that throw checked exceptions, and may catch any
@@ -127,24 +129,52 @@ virtual-thread backend.
 ## 10. Implementation note: type attribution
 
 The compiler resolves types through `javac` rather than reimplementing Java's type
-system. It builds a *desugared view* of each file in which:
+system. It builds a *desugared view* of all input files in which:
 
 - `async` is removed;
-- the body is checked as if it declared `throws Throwable`;
 - each `await e` becomes a call to a generic helper
-  `static <T> T await(CompletionStage<T> s) throws Throwable`.
+  `static <T> T await(CompletionStage<? extends T> s) throws Throwable`;
+- each `return e;` becomes `return result(e);` with a helper
+  `static <T> CompletableFuture<T> result(T value)`, and in a `Void` method
+  `return;` becomes `return null;`;
+- the body is wrapped in `try { ... } catch (Throwable t)`, which allows any
+  exception (section 6) without changing the method signature, so async methods
+  may override methods that declare no `throws` clause.
 
 It then attributes this view with the JDK compiler API (`javax.tools` and
 `com.sun.source.util.JavacTask`). This yields each awaited expression's type `T`,
 checks that operands are `CompletionStage`s, and reuses `javac`'s overload
 resolution, generic inference and flow analysis (for example, a missing `return`).
 Diagnostics are mapped back to the `.jasync` source positions. The helper exists
-only in this in-memory view, never in the generated output.
+only in this in-memory view, never in the generated output. All inputs are
+attributed together, with the class path given to the compiler (`-cp`).
+
+## 11. Current implementation: straight-line async methods
+
+Each async method becomes a state machine inside the method itself: a local class
+`$Frame` holds the state number, the parameters, the locals declared directly in
+the body and each await's result; a step lambda runs the body from the current
+state. Each `await` registers a `whenComplete` callback; an `AtomicBoolean`
+decides whether the registering thread continues (the stage was already
+complete) or the callback resumes, so exactly one of them continues. Lambdas keep
+the enclosing `this`, so the user's code is copied unchanged apart from variable
+names. Variables are rewritten by `javac`'s symbol resolution, not by name.
+
+Temporary restrictions, each reported rather than miscompiled:
+
+| Restriction | Code |
+|---|---|
+| `await` only in a statement directly in the method body: a local variable declaration, an expression statement, `return` or `throw`; not in `if`, loops, `try`, nested blocks or switch expressions | JA9001 |
+| At most one `await` per statement | JA9002 |
+| `await` is the first thing its statement evaluates: only literals, `this`, type names and the variable of a simple `=` may precede it; not in the right operand of `&&`/`\|\|` or a branch of `?:` | JA9003 |
+| No local class declarations directly in an async body, and no async method inside another async method's body | JA9004 |
+| Hoisted variables and await results need a type that can be written in source (not an anonymous class or an intersection type) | JA9005 |
 
 ## Diagnostic codes
 
 | Code | Meaning |
 |---|---|
 | JA0001 | Syntax error |
-| JA1001–JA1010 | Async/await rules, sections 3–4 |
-| JA9001 | Valid async method, but the transformation is not implemented yet (temporary) |
+| JA0002 | Java error reported by `javac` during type attribution |
+| JA1001–JA1011 | Async/await rules, sections 3–4 |
+| JA9001–JA9005 | Restrictions of the current implementation, section 11 |

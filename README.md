@@ -18,14 +18,20 @@ Early development. See the [project plan](JavaAsync-Project-Plan.md) and the
 
 | Works today | Not yet |
 |---|---|
-| Parsing `async` methods and `await` expressions (contextual keywords; existing code using them as names still parses) | Transformation of async methods (phase 3). Valid async methods are reported as `JA9001` |
-| Semantic checks that need no type information (diagnostics `JA1001`–`JA1010`) | Type attribution of awaited expressions |
+| Async methods with straight-line awaits, transformed into non-blocking state machines | `await` inside `if`, loops, `try` and nested blocks (phases 5–6) |
+| Type checking through `javac`, with errors reported at `.jasync` positions | Several awaits in one statement, or an await after other operands (phase 4) |
+| Awaiting any `CompletionStage`; async methods in classes, interfaces, enums, records; generic and static methods | Async lambdas |
 | Pass-through of files without async methods, byte for byte | |
-| Command-line tool with javac-style diagnostics | |
+
+Unsupported constructs are reported (`JA9001`–`JA9005`), never miscompiled. The
+generated code for the [first example](examples/milestone1/Example.jasync) is in
+[the golden test file](javaasync-compiler/src/test/resources/golden/examples/milestone1/Example.java).
 
 ## Building
 
-Requires JDK 17 or later. Maven comes with the Maven Wrapper.
+Requires JDK 17 or later; the transpiler itself needs a JDK (not a JRE) at run
+time, because it uses `javac` for type checking. Maven comes with the Maven
+Wrapper.
 
 ```shell
 # JAVA_HOME must point to a JDK
@@ -42,9 +48,10 @@ extracted JDK `lib/src.zip`, run:
 ## Usage
 
 ```shell
-java -jar javaasync-compiler/target/javaasync-compiler-0.1.0-SNAPSHOT-cli.jar -d <output-dir> <file-or-directory>...
+java -jar javaasync-compiler/target/javaasync-compiler-0.1.0-SNAPSHOT-cli.jar -d <output-dir> [-cp <class-path>] <file-or-directory>...
 ```
 
+All inputs are compiled together. `-cp` lists the classes and jars they use.
 Directories are searched for `*.jasync` files. Each file becomes
 `<output-dir>/<package path>/<name>.java`. Diagnostics go to standard error as
 `file:line:column: error: CODE: message`. Nothing is written if any file has

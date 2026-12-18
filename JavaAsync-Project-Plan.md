@@ -279,14 +279,14 @@ are rejected clearly.
 
 Support methods with sequential awaits and simple return statements.
 
--   [ ] Transform `await CompletableFuture<T>` into non-blocking
+-   [x] Transform `await CompletableFuture<T>` into non-blocking
     continuation logic.
--   [ ] Support `CompletableFuture<Void>`.
--   [ ] Support `CompletableFuture<T>`.
--   [ ] Preserve the order of awaited operations.
--   [ ] Support expressions and method arguments around await points,
+-   [x] Support `CompletableFuture<Void>`.
+-   [x] Support `CompletableFuture<T>`.
+-   [x] Preserve the order of awaited operations.
+-   [x] Support expressions and method arguments around await points,
     subject to defined evaluation rules.
--   [ ] Generate compilable Java.
+-   [x] Generate compilable Java.
 
 **Deliverable:** the basic examples compile and run without blocking.
 
@@ -294,11 +294,11 @@ Support methods with sequential awaits and simple return statements.
 
 -   [ ] Preserve local variables across suspension points.
 -   [ ] Handle assignments before and after `await`.
--   [ ] Handle multiple awaits in one expression, or reject them
+-   [x] Handle multiple awaits in one expression, or reject them
     initially with a clear diagnostic.
 -   [ ] Preserve Java evaluation order.
 -   [ ] Handle nested expressions and method calls.
--   [ ] Add tests for generic and reference types.
+-   [x] Add tests for generic and reference types.
 
 **Deliverable:** common asynchronous application code can be represented
 safely.
@@ -331,8 +331,8 @@ flow work correctly.
 
 ### Phase 7 --- Interoperability and convenience APIs
 
--   [ ] Await methods returning `CompletableFuture<T>`.
--   [ ] Consider support for `CompletionStage<T>`.
+-   [x] Await methods returning `CompletableFuture<T>`.
+-   [x] Consider support for `CompletionStage<T>`.
 -   [ ] Add examples using `CompletableFuture.allOf` and `anyOf`.
 -   [ ] Define delay and timeout examples using JDK scheduling APIs.
 -   [ ] Document executor selection and continuation execution.
