@@ -1,0 +1,162 @@
+package javaasync.grammar;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import javaasync.grammar.JavaAsyncParser.AwaitExpressionContext;
+import javaasync.grammar.JavaAsyncParser.BinaryOperatorExpressionContext;
+import javaasync.grammar.JavaAsyncParser.ClassBodyDeclarationContext;
+import javaasync.grammar.JavaAsyncParser.MemberReferenceExpressionContext;
+import javaasync.grammar.JavaAsyncParser.MethodCallExpressionContext;
+import javaasync.grammar.JavaAsyncParser.PrimaryExpressionContext;
+import org.junit.jupiter.api.Test;
+
+class JavaAsyncParserTest {
+
+    private static String inClass(String members) {
+        return "import java.util.concurrent.CompletableFuture;\nclass C {\n" + members + "\n}\n";
+    }
+
+    @Test
+    void parsesAsyncMethodWithAwaits() {
+        Parsing p = Parsing.parseClean(inClass("""
+                public async CompletableFuture<String> getDataAsync() {
+                    String data = await downloadAsync();
+                    await processAsync(data);
+                    return data;
+                }
+                """));
+
+        ClassBodyDeclarationContext member = p.find(ClassBodyDeclarationContext.class).get(0);
+        assertTrue(JavaAsyncParserBase.hasAsyncModifier(member.modifier()));
+        assertEquals(2, p.find(AwaitExpressionContext.class).size());
+    }
+
+    @Test
+    void awaitIsAnIdentifierOutsideAsyncMethods() {
+        Parsing p = Parsing.parseClean(inClass("""
+                int await = 1;
+                void await(int x) { }
+                void m() {
+                    int await = 2;
+                    await(await);
+                    this.await(3);
+                    await: for (;;) { break await; }
+                }
+                """));
+
+        assertTrue(p.find(AwaitExpressionContext.class).isEmpty());
+        assertEquals(2, p.find(MethodCallExpressionContext.class).size()
+                + p.find(MemberReferenceExpressionContext.class).size());
+    }
+
+    @Test
+    void awaitIsAnIdentifierInParametersOfAsyncMethods() {
+        Parsing p = Parsing.parseClean(inClass("""
+                async CompletableFuture<Void> m(CompletableFuture<Void> await) { }
+                """));
+
+        assertTrue(p.find(AwaitExpressionContext.class).isEmpty());
+    }
+
+    @Test
+    void parenthesizedAwaitInsideAsyncMethodIsTheOperator() {
+        Parsing p = Parsing.parseClean(inClass("""
+                async CompletableFuture<Void> m() { await(f()); }
+                """));
+
+        assertEquals(1, p.find(AwaitExpressionContext.class).size());
+        assertTrue(p.find(MethodCallExpressionContext.class).stream()
+                .noneMatch(c -> c.methodCall().identifier() != null
+                        && c.methodCall().identifier().getText().equals("await")));
+    }
+
+    @Test
+    void awaitBindsLooserThanMemberAccess() {
+        Parsing p = Parsing.parseClean(inClass("""
+                async CompletableFuture<Void> m() { await a.b().c(); }
+                """));
+
+        AwaitExpressionContext await = p.find(AwaitExpressionContext.class).get(0);
+        assertInstanceOf(MemberReferenceExpressionContext.class, await.expression());
+        assertEquals("a.b().c()", await.expression().getText());
+    }
+
+    @Test
+    void awaitBindsTighterThanBinaryOperators() {
+        Parsing p = Parsing.parseClean(inClass("""
+                async CompletableFuture<Integer> m() { return await f() + 1; }
+                """));
+
+        BinaryOperatorExpressionContext plus = p.find(BinaryOperatorExpressionContext.class).get(0);
+        assertInstanceOf(AwaitExpressionContext.class, plus.expression(0));
+        assertEquals("1", plus.expression(1).getText());
+    }
+
+    @Test
+    void anonymousClassInsideAsyncMethodIsNotAsync() {
+        Parsing p = Parsing.parseClean(inClass("""
+                async CompletableFuture<Void> m() {
+                    Runnable r = new Runnable() {
+                        public void run() { int await = 1; await(await); }
+                    };
+                }
+                """));
+
+        assertTrue(p.find(AwaitExpressionContext.class).isEmpty());
+    }
+
+    @Test
+    void lambdaInsideAsyncMethodParsesAwaitForSemanticDiagnostics() {
+        Parsing p = Parsing.parseClean(inClass("""
+                async CompletableFuture<Void> m() { Runnable r = () -> await f(); }
+                """));
+
+        assertEquals(1, p.find(AwaitExpressionContext.class).size());
+    }
+
+    @Test
+    void awaitStatementOutsideAsyncMethodIsASyntaxError() {
+        Parsing p = Parsing.parse(inClass("""
+                CompletableFuture<Void> m() { await f(); }
+                """));
+
+        assertFalse(p.errors.isEmpty());
+    }
+
+    @Test
+    void asyncIsAnIdentifierWhereNotAModifier() {
+        Parsing p = Parsing.parseClean(inClass("""
+                int async;
+                void async() { int async = 1; async++; this.async(); }
+                """));
+
+        List<ClassBodyDeclarationContext> members = p.find(ClassBodyDeclarationContext.class);
+        assertTrue(members.stream().noneMatch(m -> JavaAsyncParserBase.hasAsyncModifier(m.modifier())));
+    }
+
+    @Test
+    void parsesAsyncMethodsInInterfacesEnumsRecordsAndGenerics() {
+        Parsing p = Parsing.parseClean("""
+                import java.util.concurrent.CompletableFuture;
+                interface I { async default CompletableFuture<Void> m() { await f(); } }
+                enum E { A; async CompletableFuture<Void> m() { await f(); } }
+                record R(int x) { async CompletableFuture<Void> m() { await f(); } }
+                class G { public static async <T> CompletableFuture<T> m(T t) { return await f(t); } }
+                """);
+
+        assertEquals(4, p.find(AwaitExpressionContext.class).size());
+    }
+
+    @Test
+    void plainPrimaryExpressionsAreUnaffected() {
+        Parsing p = Parsing.parseClean(inClass("""
+                async CompletableFuture<Integer> m(int x) { return x; }
+                """));
+
+        assertFalse(p.find(PrimaryExpressionContext.class).isEmpty());
+    }
+}

@@ -4,3 +4,9 @@
 
 /.vs
 /.vscode
+# Build output
+target/
+
+# IDE files
+.idea/
+*.iml
