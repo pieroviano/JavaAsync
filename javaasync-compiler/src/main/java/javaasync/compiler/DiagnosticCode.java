@@ -5,6 +5,8 @@ public enum DiagnosticCode {
     SYNTAX("JA0001"),
     /** An error reported by javac while attributing the source. */
     JAVA("JA0002"),
+    /** A failure of JavaAsync itself while handling the input: a bug to report. */
+    INTERNAL("JA0003"),
 
     ASYNC_NOT_ON_METHOD("JA1001"),
     ASYNC_REPEATED("JA1002"),

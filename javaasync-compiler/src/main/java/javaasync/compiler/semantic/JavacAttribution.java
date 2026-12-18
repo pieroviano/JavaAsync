@@ -80,10 +80,48 @@ public final class JavacAttribution {
     }
 
     public static Result attribute(List<Unit> units, List<Path> classPath) {
+        JavaCompiler javac = systemCompiler();
+        DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
+        try (StandardJavaFileManager files = newFileManager(javac, classPath, collector)) {
+            return attribute(units, files, collector);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Like {@link #attribute(List, List)} with a file manager that the caller owns and keeps: reusing one saves the
+     * time javac needs to index the class path. Its class path is set by the owner, see {@link #newFileManager}.
+     * Not thread-safe.
+     */
+    public static Result attribute(List<Unit> units, StandardJavaFileManager files) {
+        return attribute(units, files, new DiagnosticCollector<>());
+    }
+
+    /** A file manager for the class path; the caller closes it. */
+    public static StandardJavaFileManager newFileManager(List<Path> classPath) throws IOException {
+        return newFileManager(systemCompiler(), classPath, new DiagnosticCollector<>());
+    }
+
+    static JavaCompiler systemCompiler() {
         JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
         if (javac == null) {
             throw new IllegalStateException("JavaAsync needs the Java compiler: run it on a JDK, not a JRE");
         }
+        return javac;
+    }
+
+    private static StandardJavaFileManager newFileManager(JavaCompiler javac, List<Path> classPath,
+                                                          DiagnosticCollector<JavaFileObject> collector)
+            throws IOException {
+        StandardJavaFileManager files = javac.getStandardFileManager(collector, Locale.ROOT, StandardCharsets.UTF_8);
+        files.setLocationFromPaths(StandardLocation.CLASS_PATH, classPath);
+        return files;
+    }
+
+    private static Result attribute(List<Unit> units, StandardJavaFileManager files,
+                                    DiagnosticCollector<JavaFileObject> collector) {
+        JavaCompiler javac = systemCompiler();
         // By URI: javac wraps the file objects it is given, so identity does not survive.
         Map<URI, Unit> unitsBySource = new HashMap<>();
         Map<Unit, OffsetMap> maps = new IdentityHashMap<>();
@@ -100,10 +138,7 @@ public final class JavacAttribution {
         }
         sources.add(new Source(Desugarer.HELPER_PATH, Desugarer.HELPER_SOURCE));
 
-        DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
-        try (StandardJavaFileManager files =
-                     javac.getStandardFileManager(collector, Locale.ROOT, StandardCharsets.UTF_8)) {
-            files.setLocationFromPaths(StandardLocation.CLASS_PATH, classPath);
+        try {
             JavacTask task = (JavacTask) javac.getTask(null, files, collector,
                     List.of("-proc:none", "-implicit:none", "-Xlint:none"), null, sources);
             Iterable<? extends CompilationUnitTree> trees = task.parse();

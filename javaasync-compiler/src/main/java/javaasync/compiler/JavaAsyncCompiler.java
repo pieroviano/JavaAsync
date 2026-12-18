@@ -12,6 +12,7 @@ import javaasync.compiler.semantic.SemanticModel;
 import javaasync.compiler.transform.SourceMapRecorder;
 import javaasync.compiler.transform.StateMachineGenerator;
 import javaasync.grammar.JavaAsyncParser;
+import javax.tools.StandardJavaFileManager;
 import org.antlr.v4.runtime.TokenStreamRewriter;
 
 /**
@@ -32,6 +33,17 @@ public final class JavaAsyncCompiler {
 
     /** Compiles the files together; returns one result per file, in input order. */
     public List<CompilationResult> compile(List<SourceFile> sources, CompilerOptions options) {
+        return compile(sources, options, null);
+    }
+
+    /**
+     * Like {@link #compile(List, CompilerOptions)}, with a file manager that the caller keeps between calls, to avoid
+     * indexing the class path each time. Its class path must be {@code options.classPath()}, see
+     * {@link javaasync.compiler.semantic.JavacAttribution#newFileManager}; {@code options.classPath()} is not read.
+     * The file manager is not thread-safe, so neither is a call with it; it is not closed. Null: create one.
+     */
+    public List<CompilationResult> compile(List<SourceFile> sources, CompilerOptions options,
+                                           StandardJavaFileManager fileManager) {
         List<FileState> files = new ArrayList<>();
         for (SourceFile source : sources) {
             files.add(new FileState(ParsedUnit.parse(source)));
@@ -46,13 +58,7 @@ public final class JavaAsyncCompiler {
             f.diagnostics.addAll(validation.diagnostics());
             f.methods = validation.methods();
             if (f.diagnostics.isEmpty()) {
-                for (AsyncMethod m : f.methods) {
-                    if (isNestedInAnotherAsyncMethod(m, f.methods)) {
-                        f.diagnostics.add(Diagnostic.error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, f.unit.source().name(),
-                                m.name().getLine(), m.name().getCharPositionInLine() + 1,
-                                "async methods inside the body of another async method are not supported yet"));
-                    }
-                }
+                f.diagnostics.addAll(AsyncValidator.nestedAsyncDiagnostics(f.unit, f.methods));
             }
         }
         if (anyErrors(files) || files.stream().allMatch(f -> f.methods.isEmpty())) {
@@ -62,7 +68,9 @@ public final class JavaAsyncCompiler {
         List<JavacAttribution.Unit> units = files.stream()
                 .map(f -> new JavacAttribution.Unit(f.unit, f.outputPath(), f.methods))
                 .toList();
-        JavacAttribution.Result attribution = JavacAttribution.attribute(units, options.classPath());
+        JavacAttribution.Result attribution = fileManager == null
+                ? JavacAttribution.attribute(units, options.classPath())
+                : JavacAttribution.attribute(units, fileManager);
         for (Diagnostic d : attribution.errors()) {
             files.stream().filter(f -> f.unit.source().name().equals(d.source())).findFirst()
                     .orElse(files.get(0)).diagnostics.add(d);
@@ -118,12 +126,6 @@ public final class JavaAsyncCompiler {
     private record Output(String text, SourceMap map) {
     }
 
-    private static boolean isNestedInAnotherAsyncMethod(AsyncMethod m, List<AsyncMethod> all) {
-        int start = m.declaration().getStart().getStartIndex();
-        return all.stream().anyMatch(other -> other != m
-                && other.body().getStart().getStartIndex() < start
-                && start < other.body().getStop().getStopIndex());
-    }
 
     private static boolean anyErrors(List<FileState> files) {
         return files.stream().anyMatch(f -> f.diagnostics.stream().anyMatch(Diagnostic::isError));

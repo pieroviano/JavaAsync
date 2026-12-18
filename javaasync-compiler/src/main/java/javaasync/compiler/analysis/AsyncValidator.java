@@ -112,9 +112,12 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             error(DiagnosticCode.ASYNC_SYNCHRONIZED, synchronizedToken,
                     "an async method cannot be synchronized: the lock would be released at the first await");
         }
-        if (method.body().block() == null) {
+        if (method.body() == null || method.body().block() == null) {
             error(DiagnosticCode.ASYNC_WITHOUT_BODY, method.name(),
                     "async method '" + method.name().getText() + "' must have a body");
+            if (method.body() == null) {
+                return; // nothing more to check without a body
+            }
         }
         checkReservedIdentifiers(method);
         if (method.throwsKeyword() != null) {
@@ -136,8 +139,33 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         methodsByBody.put(method.body(), draft);
     }
 
+    /** Whether {@code m} is declared inside the body of another async method of {@code all}. */
+    public static boolean isNestedInAnotherAsyncMethod(AsyncMethod m, List<AsyncMethod> all) {
+        int start = m.declaration().getStart().getStartIndex();
+        return all.stream().anyMatch(other -> other != m
+                && other.body().getStart() != null && other.body().getStop() != null
+                && other.body().getStart().getStartIndex() < start
+                && start < other.body().getStop().getStopIndex());
+    }
+
+    /** An error for each async method that is declared inside the body of another one. */
+    public static List<Diagnostic> nestedAsyncDiagnostics(ParsedUnit unit, List<AsyncMethod> methods) {
+        List<Diagnostic> result = new ArrayList<>();
+        for (AsyncMethod m : methods) {
+            if (isNestedInAnotherAsyncMethod(m, methods)) {
+                result.add(Diagnostic.error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, unit.source().name(),
+                        m.name().getLine(), m.name().getCharPositionInLine() + 1,
+                        "async methods inside the body of another async method are not supported yet"));
+            }
+        }
+        return result;
+    }
+
     /** Names starting with '$' would collide with the state machine's names (and are meant for generated code). */
     private void checkReservedIdentifiers(MethodParts method) {
+        if (method.parameters().getStart() == null || method.body().getStop() == null) {
+            return;
+        }
         int from = method.parameters().getStart().getTokenIndex();
         int to = method.body().getStop().getTokenIndex();
         for (Token t : unit.tokens().get(from, to)) {
@@ -218,7 +246,8 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             JavaAsyncParser.MethodDeclarationContext d = m.methodDeclaration() != null
                     ? m.methodDeclaration()
                     : m.genericMethodDeclaration() != null ? m.genericMethodDeclaration().methodDeclaration() : null;
-            return d == null ? null
+            return d == null || d.identifier() == null || d.formalParameters() == null || d.typeTypeOrVoid() == null
+                    ? null
                     : new MethodParts(d.typeTypeOrVoid(), d.identifier().getStart(), d.formalParameters(),
                             d.THROWS(), d.methodBody());
         }
@@ -228,7 +257,8 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
                     ? m.interfaceMethodDeclaration().interfaceCommonBodyDeclaration()
                     : m.genericInterfaceMethodDeclaration() != null
                             ? m.genericInterfaceMethodDeclaration().interfaceCommonBodyDeclaration() : null;
-            return d == null ? null
+            return d == null || d.identifier() == null || d.formalParameters() == null || d.typeTypeOrVoid() == null
+                    ? null
                     : new MethodParts(d.typeTypeOrVoid(), d.identifier().getStart(), d.formalParameters(),
                             d.THROWS(), d.methodBody());
         }

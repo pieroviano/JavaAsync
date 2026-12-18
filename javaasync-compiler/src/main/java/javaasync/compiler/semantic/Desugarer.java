@@ -1,6 +1,7 @@
 package javaasync.compiler.semantic;
 
 import java.util.List;
+import java.util.Set;
 import javaasync.compiler.analysis.AsyncMethod;
 import javaasync.compiler.parse.ParsedUnit;
 import javaasync.grammar.JavaAsyncParser;
@@ -49,8 +50,28 @@ final class Desugarer {
 
     /** The desugared text of {@code unit}, with the mapping back to the original text. */
     static OffsetMap desugar(ParsedUnit unit, List<AsyncMethod> methods) {
+        return desugar(unit, methods, Set.of());
+    }
+
+    /**
+     * Like {@link #desugar(ParsedUnit, List)}, and the bodies of the {@code blanked} methods, which have errors, are
+     * replaced by a body that is valid for any result type, so that the rest of the file can be analyzed.
+     */
+    static OffsetMap desugar(ParsedUnit unit, List<AsyncMethod> methods, Set<AsyncMethod> blanked) {
         OffsetMap map = new OffsetMap(unit.source().text());
         for (AsyncMethod m : methods) {
+            if (blanked.contains(m)) {
+                for (Token t : m.asyncModifiers()) {
+                    map.replace(t.getStartIndex(), t.getStopIndex() + 1, "");
+                }
+                Token open = m.body() == null ? null : m.body().getStart();
+                Token close = m.body() == null ? null : m.body().getStop();
+                if (m.body() != null && m.body().block() != null && open != null && close != null
+                        && close.getStopIndex() >= open.getStartIndex()) {
+                    map.replace(open.getStartIndex(), close.getStopIndex() + 1, "{ throw new java.lang.Error(); }");
+                }
+                continue;
+            }
             for (Token t : m.asyncModifiers()) {
                 map.replace(t.getStartIndex(), t.getStopIndex() + 1, "");
             }
