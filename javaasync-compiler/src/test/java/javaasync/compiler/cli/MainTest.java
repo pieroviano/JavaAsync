@@ -245,6 +245,19 @@ class MainTest {
     }
 
     @Test
+    void outputCollisionsAreInTheJsonDiagnostics() throws IOException {
+        Path one = write("one/demo/A.jasync", "package demo; class A { }\n");
+        Path two = write("two/demo/A.jasync", "package demo; class A { }\n");
+
+        assertEquals(Main.EXIT_COMPILE_ERRORS,
+                run("-d", temp.resolve("out").toString(), "--diagnostics=json", one.toString(), two.toString()));
+
+        String json = out.toString(StandardCharsets.UTF_8);
+        assertTrue(json.contains("both generate"), json);
+        assertEquals("", stderr());
+    }
+
+    @Test
     void unknownDiagnosticsFormatIsAUsageError() {
         assertEquals(Main.EXIT_USAGE, run("-d", "out", "--diagnostics=xml", "x.jasync"));
     }

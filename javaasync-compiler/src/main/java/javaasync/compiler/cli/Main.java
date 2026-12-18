@@ -21,6 +21,7 @@ import java.util.stream.Stream;
 import javaasync.compiler.CompilationResult;
 import javaasync.compiler.CompilerOptions;
 import javaasync.compiler.Diagnostic;
+import javaasync.compiler.DiagnosticCode;
 import javaasync.compiler.JavaAsyncCompiler;
 import javaasync.compiler.SourceFile;
 
@@ -190,18 +191,21 @@ public final class Main {
                 }
             }
         }
-        if (jsonDiagnostics) {
-            out.println("{\"diagnostics\":[" + String.join(",", json) + "]}");
-        }
-
         Map<String, Path> outputs = new HashMap<>();
         for (CompilationResult r : results) {
             Path previous = outputs.putIfAbsent(r.outputPath(), Paths.get(r.source().name()));
             if (previous != null) {
-                err.println("javaasync: error: " + previous + " and " + r.source().name()
-                        + " both generate " + r.outputPath());
+                String message = previous + " and " + r.source().name() + " both generate " + r.outputPath();
+                if (jsonDiagnostics) {
+                    json.add(Diagnostic.error(DiagnosticCode.JAVA, r.source().name(), 1, 1, message).toJson());
+                } else {
+                    err.println("javaasync: error: " + message);
+                }
                 errors++;
             }
+        }
+        if (jsonDiagnostics) {
+            out.println("{\"diagnostics\":[" + String.join(",", json) + "]}");
         }
         if (errors > 0) {
             if (!jsonDiagnostics) {

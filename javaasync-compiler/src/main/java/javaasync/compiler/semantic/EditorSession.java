@@ -235,6 +235,9 @@ public final class EditorSession {
         if (v == null) {
             return Optional.empty();
         }
+        if (inStub(v, offset)) {
+            return Optional.empty();
+        }
         int derived = derivedOffset(v, offset);
         for (TreePath p = pathAt(v, derived); p != null; p = p.getParentPath()) {
             int[] name = nameRange(v, p.getLeaf());
@@ -255,6 +258,9 @@ public final class EditorSession {
     public Optional<TypeInfo> typeAt(Unit unit, int offset) {
         View v = view(unit);
         if (v == null) {
+            return Optional.empty();
+        }
+        if (inStub(v, offset)) {
             return Optional.empty();
         }
         int derived = derivedOffset(v, offset);
@@ -295,6 +301,9 @@ public final class EditorSession {
         if (v == null) {
             return Optional.empty();
         }
+        if (inStub(v, offset)) {
+            return Optional.empty();
+        }
         int derived = derivedOffset(v, offset);
         for (TreePath p = pathAt(v, derived); p != null; p = p.getParentPath()) {
             Scope scope;
@@ -313,6 +322,17 @@ public final class EditorSession {
     private View view(Unit unit) {
         View v = views.get(unit);
         return analyzed && v != null && v.cu != null ? v : null;
+    }
+
+    /** True inside a body that the view replaces by a stub: nothing there describes what the user wrote. */
+    private static boolean inStub(View v, int offset) {
+        for (AsyncMethod m : v.unit.methods()) {
+            if (v.unit.blanked().contains(m) && m.body() != null && m.body().block() != null
+                    && offset >= m.body().getStart().getStartIndex() && offset <= m.body().getStop().getStopIndex()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int derivedOffset(View v, int originalOffset) {

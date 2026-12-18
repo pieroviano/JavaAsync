@@ -299,19 +299,65 @@ class WorkspaceTest {
     }
 
     @Test
-    void positionsStillWorkWhenTheDocumentHasErrors() {
-        Marked m = Marked.of(HELLO.replace("list.add(value);", "list.add(va|lue)").replace("return value", "return value;;;")
-                .replace("int counter;", "int counter"));
+    void positionsOutsideTheBrokenMethodStillAnswer() {
+        Marked m = Marked.of(HELLO.replace("List<String> list = new ArrayList<>();\n        list.add(value);\n", "int x = ;\n")
+                .replace("CompletableFuture<String> load(String |s", "CompletableFuture<String> load(String s")
+                .replace("return CompletableFuture.completedFuture(s)", "return CompletableFuture.completedFuture(|s)"));
         Analysis a = analyze(m.text());
         assertTrue(a.hasErrors());
         assertTrue(a.failure().isEmpty());
-        // Whatever it answers, it answers without throwing.
-        a.elementAt(m.offset());
-        a.typeAt(m.offset());
-        a.scopeAt(m.offset());
+        ElementInfo e = a.elementAt(m.offset()).orElseThrow();
+        assertEquals("s", e.name());
+        assertEquals("java.lang.String", a.typeAt(m.offset()).orElseThrow().type());
         a.elementAt(-5);
         a.elementAt(10_000_000);
         a.scopeAt(0);
+    }
+
+    @Test
+    void positionsInsideAStubbedAsyncBodyAnswerNothing() {
+        Marked m = Marked.of(HELLO.replace("List<String> list = new ArrayList<>();", "List<String> |list = new ArrayList<>(")
+                .replace("String value = await load(name);", "String value = await load(name)"));
+        Analysis a = analyze(m.text());
+        assertTrue(a.hasErrors());
+        for (int i = m.text().indexOf("{", m.text().indexOf("greet")); i <= m.text().lastIndexOf('}', m.text().indexOf("CompletableFuture<String> load")); i++) {
+            int at = i;
+            assertTrue(a.elementAt(at).isEmpty(), "element at " + at);
+            assertTrue(a.typeAt(at).isEmpty(), "type at " + at);
+            assertTrue(a.scopeAt(at).isEmpty(), "scope at " + at);
+        }
+    }
+
+    @Test
+    void driveLetterCaseDoesNotMatterInUris() {
+        assertEquals(Workspace.normalize("file:///C:/x/A.jasync"), Workspace.normalize("file:///c%3A/x/A.jasync"));
+    }
+
+    @Test
+    void openDocumentAndFileOnDiskAreOneDocument() throws IOException {
+        Path root = temp.resolve("src");
+        Path file = root.resolve("demo/A.jasync");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "package demo; class A { }\n");
+        String uri = file.toUri().toString();
+        String odd = uri.replaceFirst("file:///([A-Za-z]):", "file:///" + "$1".toLowerCase() + "%3A");
+        workspace.setSourcePath(List.of(root));
+        workspace.setDocument(uri.matches("file:///[A-Za-z]:.*")
+                ? "file:///" + Character.toLowerCase(uri.charAt(8)) + "%3A" + uri.substring(10) : odd,
+                "package demo; class A { }\n");
+        assertEquals(1, workspace.documents().size(), workspace.documents().toString());
+        assertTrue(workspace.analyze(uri).problems().isEmpty());
+    }
+
+    @Test
+    void unreadableJarOnTheClassPathIsSkipped() throws IOException {
+        Path bogus = temp.resolve("bogus.jar");
+        Files.writeString(bogus, "not a jar");
+        workspace.setClassPath(List.of(bogus));
+        Analysis a = analyze("class A { }\n");
+        assertTrue(a.failure().isEmpty(), a.failure().toString());
+        assertTrue(a.problems().isEmpty());
+        assertTrue(workspace.generate(URI).diagnostics().isEmpty());
     }
 
     @Test

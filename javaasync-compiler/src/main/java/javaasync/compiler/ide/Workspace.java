@@ -75,11 +75,23 @@ public final class Workspace implements AutoCloseable {
     /** The class path to analyze against: compiled classes and jars. Resets the index of the class path. */
     public void setClassPath(List<Path> classPath) {
         synchronized (lock) {
-            List<Path> copy = List.copyOf(classPath);
+            List<Path> copy = classPath.stream().filter(Workspace::readable).toList();
             if (!copy.equals(this.classPath)) {
                 this.classPath = copy;
                 closeFileManager();
             }
+        }
+    }
+
+    /** False for an archive that cannot be opened: javac fails on the whole class path because of it. */
+    private static boolean readable(Path entry) {
+        if (!Files.isRegularFile(entry)) {
+            return true;
+        }
+        try (java.util.zip.ZipFile ignored = new java.util.zip.ZipFile(entry.toFile())) {
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
     }
 
@@ -269,7 +281,7 @@ public final class Workspace implements AutoCloseable {
                     seen.add(file);
                     String text = read(file);
                     if (text != null) {
-                        texts.put(file.toUri().toString(), text);
+                        texts.put(normalize(file.toUri().toString()), text);
                     }
                 }
             } catch (IOException | UncheckedIOException e) {
@@ -303,7 +315,12 @@ public final class Workspace implements AutoCloseable {
         try {
             URI parsed = new URI(uri);
             if ("file".equalsIgnoreCase(parsed.getScheme())) {
-                return Paths.get(parsed).toUri().toString();
+                String key = Paths.get(parsed).toUri().toString();
+                // The drive letter has no case: VS Code sends "c%3A", Java paths say "C:".
+                if (key.matches("(?s)file:///[A-Za-z]:.*")) {
+                    key = key.substring(0, 8) + Character.toUpperCase(key.charAt(8)) + key.substring(9);
+                }
+                return key;
             }
         } catch (java.net.URISyntaxException | RuntimeException e) {
             // Not a URI we know: it is only a name.
