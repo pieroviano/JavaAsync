@@ -19,7 +19,7 @@ generated code for the [first example](examples/milestone1/Example.jasync) is in
 
 ## Status
 
-Version 0.1, before its first release. See the
+Version 0.1.0, the first release. See the
 [language specification](docs/language-spec.md), the [interop guide](docs/interop.md)
 and the [project plan](docs/plans/JavaAsync-Project-Plan.md).
 
@@ -30,7 +30,7 @@ and the [project plan](docs/plans/JavaAsync-Project-Plan.md).
 | Awaiting any `CompletionStage`; async methods in classes, interfaces, enums and records; generic and static methods | Interrupting the method body when its future is cancelled ([why](docs/interop.md#cancellation)) |
 | Files without async methods are copied unchanged, byte for byte | A Maven or Gradle plugin |
 
-Unsupported constructs are reported as errors (`JA9001`, `JA9004`–`JA9006`; see
+Unsupported constructs are reported as errors (`JA9001`, `JA9004`–`JA9007`; see
 [the specification, section 11](docs/language-spec.md#11-current-implementation-state-machines)).
 They are never miscompiled.
 
@@ -44,7 +44,9 @@ They are never miscompiled.
 
 ## Installation
 
-There is no published binary yet. Build from source:
+Download `javaasync-compiler-0.1.0-cli.jar` from the
+[v0.1.0 release](https://github.com/pieroviano/JavaAsync/releases/tag/v0.1.0); it needs
+nothing else on the class path. Or build from source:
 
 ```shell
 # JAVA_HOME must point to a JDK 17+

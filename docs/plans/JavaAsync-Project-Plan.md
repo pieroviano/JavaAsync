@@ -267,7 +267,7 @@ an unchanged or minimally transformed Java compilation unit.
 
 -   [x] Parse `async` method declarations.
 -   [x] Parse `await` expressions.
--   [ ] Build the initial AST.
+-   [x] Build the initial AST (superseded: the ANTLR parse tree plus javac attribution serve as the AST).
 -   [x] Validate that `await` is inside an `async` method.
 -   [x] Validate supported `CompletableFuture<T>` return types.
 -   [x] Produce source-positioned diagnostics.
@@ -352,7 +352,7 @@ asynchronous libraries.
 -   [x] Test generated code on each supported JDK.
 -   [x] Add source mapping or generated-code annotations for debugging.
 -   [x] Document installation, usage and limitations.
--   [ ] Publish an initial release.
+-   [x] Publish an initial release (v0.1.0).
 
 **Deliverable:** a usable, documented transpiler.
 
