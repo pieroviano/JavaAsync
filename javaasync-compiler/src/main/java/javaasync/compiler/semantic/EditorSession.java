@@ -4,10 +4,12 @@ import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.IdentifierTree;
+import com.sun.source.tree.ImportTree;
 import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.Scope;
 import com.sun.source.tree.Tree;
 import com.sun.source.tree.VariableTree;
@@ -31,22 +33,35 @@ import java.util.Set;
 import javaasync.compiler.Diagnostic;
 import javaasync.compiler.DiagnosticCode;
 import javaasync.compiler.analysis.AsyncMethod;
+import javaasync.compiler.ide.AwaitInfo;
+import javaasync.compiler.ide.Completions;
+import javaasync.compiler.ide.DocSymbol;
 import javaasync.compiler.ide.ElementInfo;
 import javaasync.compiler.ide.Location;
+import javaasync.compiler.ide.MethodInfo;
 import javaasync.compiler.ide.Problem;
 import javaasync.compiler.ide.Range;
+import javaasync.compiler.ide.Reference;
 import javaasync.compiler.ide.ScopeInfo;
+import javaasync.compiler.ide.SemanticToken;
+import javaasync.compiler.ide.Signatures;
 import javaasync.compiler.ide.TypeInfo;
 import javaasync.compiler.parse.ParsedUnit;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.ExecutableType;
+import javax.lang.model.type.TypeVariable;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
+import javax.lang.model.util.Types;
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaFileObject;
 import javax.tools.SimpleJavaFileObject;
@@ -103,6 +118,7 @@ public final class EditorSession {
     private Throwable failure;
     private Trees trees;
     private Elements elements;
+    private Types types;
     private SourcePositions positions;
     private boolean analyzed;
 
@@ -167,6 +183,7 @@ public final class EditorSession {
         task.analyze();
         trees = Trees.instance(task);
         elements = task.getElements();
+        types = task.getTypes();
         positions = trees.getSourcePositions();
         analyzed = true;
 
@@ -238,7 +255,31 @@ public final class EditorSession {
         if (inStub(v, offset)) {
             return Optional.empty();
         }
-        int derived = derivedOffset(v, offset);
+        Hit hit = hitAt(v, derivedOffset(v, offset));
+        if (hit == null) {
+            return Optional.empty();
+        }
+        Element element = hit.element();
+        TypeElement owner = enclosingType(element);
+        TypeElement top = owner;
+        while (top != null && outerType(top) != null) {
+            top = outerType(top);
+        }
+        return Optional.of(new ElementInfo(simpleName(element), element.getKind(), describe(element),
+                elementType(element), originalRange(v, hit.name()[0], hit.name()[1]), declaration(element),
+                Optional.ofNullable(docOf(element)),
+                LOCALS.contains(element.getKind()) || owner == null ? Optional.empty()
+                        : Optional.of(owner.getQualifiedName().toString()),
+                LOCALS.contains(element.getKind()) || top == null ? Optional.empty()
+                        : Optional.of(top.getQualifiedName().toString()),
+                element instanceof ExecutableElement x ? x.getParameters().size() : -1));
+    }
+
+    private record Hit(Element element, int[] name) {
+    }
+
+    /** The element named at the derived offset. */
+    private Hit hitAt(View v, int derived) {
         for (TreePath p = pathAt(v, derived); p != null; p = p.getParentPath()) {
             int[] name = nameRange(v, p.getLeaf());
             if (name == null || derived < name[0] || derived >= name[1]) {
@@ -248,10 +289,27 @@ public final class EditorSession {
             if (element == null || isHelper(element)) {
                 continue;
             }
-            return Optional.of(new ElementInfo(simpleName(element), element.getKind(), describe(element),
-                    elementType(element), originalRange(v, name[0], name[1]), declaration(element)));
+            return new Hit(element, name);
         }
-        return Optional.empty();
+        return null;
+    }
+
+    private static TypeElement enclosingType(Element element) {
+        for (Element e = element; e != null; e = e.getEnclosingElement()) {
+            if (e instanceof TypeElement t) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    private String docOf(Element element) {
+        try {
+            String doc = elements.getDocComment(element);
+            return doc == null || doc.isBlank() ? null : doc.strip();
+        } catch (RuntimeException | AssertionError e) {
+            return null;
+        }
     }
 
     /** The type of the expression at {@code offset}: the innermost one that contains it. */
@@ -521,6 +579,809 @@ public final class EditorSession {
         TreePath parent = path.getParentPath();
         return parent != null && parent.getLeaf() instanceof MethodInvocationTree call
                 && call.getMethodSelect() == leaf;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Editing support: await, references, outline, tokens, completion, signatures
+
+    /** The name that the workspace puts at the cursor of a document to make it parse; see {@link #completionsAt}. */
+    public static final String CURSOR = "__jacursor__";
+
+    private static final List<String> STATEMENT_KEYWORDS = List.of("if", "else", "for", "while", "do", "switch",
+            "case", "default", "break", "continue", "return", "throw", "try", "catch", "finally", "new", "this",
+            "super", "null", "true", "false", "instanceof", "var", "final", "int", "long", "double", "float",
+            "boolean", "char", "byte", "short", "void", "synchronized", "assert", "yield");
+    private static final List<String> MEMBER_KEYWORDS = List.of("public", "protected", "private", "static", "final",
+            "abstract", "synchronized", "native", "transient", "volatile", "default", "class", "interface", "enum",
+            "record", "extends", "implements", "throws", "int", "long", "double", "float", "boolean", "char", "byte",
+            "short", "void");
+    private static final List<String> TOP_LEVEL_KEYWORDS = List.of("package", "import", "public", "final",
+            "abstract", "class", "interface", "enum", "record");
+
+    /** The {@code await} expression whose keyword contains {@code offset}. */
+    public Optional<AwaitInfo> awaitAt(Unit unit, int offset) {
+        View v = view(unit);
+        if (v == null) {
+            return Optional.empty();
+        }
+        for (AsyncMethod m : v.unit.methods()) {
+            if (v.unit.blanked().contains(m)) {
+                continue;
+            }
+            for (var a : m.awaits()) {
+                var t = a.AWAIT().getSymbol();
+                if (offset < t.getStartIndex() || offset > t.getStopIndex() + 1) {
+                    continue;
+                }
+                int derived = v.map.toDerived(t.getStartIndex());
+                for (TreePath p = pathAt(v, derived); p != null; p = p.getParentPath()) {
+                    if (p.getLeaf() instanceof MethodInvocationTree call && !call.getArguments().isEmpty()
+                            && isHelperName(new TreePath(p, call.getMethodSelect()))) {
+                        TypeMirror operand = trees.getTypeMirror(new TreePath(p, call.getArguments().get(0)));
+                        TypeMirror result = trees.getTypeMirror(p);
+                        if (operand == null || result == null || operand.getKind() == TypeKind.ERROR) {
+                            return Optional.empty();
+                        }
+                        return Optional.of(new AwaitInfo(new Range(t.getStartIndex(), t.getStopIndex() + 1),
+                                operand.toString(), result.toString()));
+                    }
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** The method that contains {@code offset}, if any. */
+    public Optional<MethodInfo> methodAt(Unit unit, int offset) {
+        View v = view(unit);
+        if (v == null) {
+            return Optional.empty();
+        }
+        boolean bodyAsync = inAsyncBody(v, offset);
+        for (TreePath p = pathAt(v, derivedOffset(v, offset)); p != null; p = p.getParentPath()) {
+            if (!(p.getLeaf() instanceof MethodTree m)) {
+                continue;
+            }
+            long start = positions.getStartPosition(v.cu, m);
+            long end = positions.getEndPosition(v.cu, m);
+            if (start < 0 || end <= start) {
+                continue;
+            }
+            Range declaration = originalRange(v, (int) start, (int) end);
+            Optional<Range> returnType = Optional.empty();
+            if (m.getReturnType() != null) {
+                long rs = positions.getStartPosition(v.cu, m.getReturnType());
+                long re = positions.getEndPosition(v.cu, m.getReturnType());
+                if (rs >= 0 && re > rs) {
+                    returnType = Optional.of(originalRange(v, (int) rs, (int) re));
+                }
+            }
+            boolean async = false;
+            int[] name = nameRange(v, m);
+            if (name != null) {
+                int nameStart = originalRange(v, name[0], name[1]).start();
+                for (AsyncMethod am : v.unit.methods()) {
+                    if (am.name().getStartIndex() == nameStart && am.declaration().getStop() != null) {
+                        async = true;
+                        declaration = new Range(am.declaration().getStart().getStartIndex(),
+                                am.declaration().getStop().getStopIndex() + 1);
+                    }
+                }
+            }
+            String methodName = m.getName().toString().equals("<init>") ? enclosingClassName(v, m, "<init>")
+                    : m.getName().toString();
+            return Optional.of(new MethodInfo(methodName, declaration, returnType, async, declaration.start(),
+                    bodyAsync));
+        }
+        return Optional.empty();
+    }
+
+    /** Calls {@link #name} for every tree that is a name of an element, with the derived range of the name. */
+    private abstract class NameScanner extends TreePathScanner<Void, Void> {
+        final View v;
+
+        NameScanner(View v) {
+            this.v = v;
+        }
+
+        abstract void name(TreePath path, int[] derivedName);
+
+        private void check() {
+            TreePath path = getCurrentPath();
+            int[] name = nameRange(v, path.getLeaf());
+            if (name != null) {
+                name(path, name);
+            }
+        }
+
+        @Override
+        public Void visitIdentifier(IdentifierTree node, Void unused) {
+            check();
+            return super.visitIdentifier(node, unused);
+        }
+
+        @Override
+        public Void visitMemberSelect(MemberSelectTree node, Void unused) {
+            check();
+            return super.visitMemberSelect(node, unused);
+        }
+
+        @Override
+        public Void visitMemberReference(MemberReferenceTree node, Void unused) {
+            check();
+            return super.visitMemberReference(node, unused);
+        }
+
+        @Override
+        public Void visitVariable(VariableTree node, Void unused) {
+            check();
+            return super.visitVariable(node, unused);
+        }
+
+        @Override
+        public Void visitMethod(MethodTree node, Void unused) {
+            check();
+            return super.visitMethod(node, unused);
+        }
+
+        @Override
+        public Void visitClass(ClassTree node, Void unused) {
+            check();
+            return super.visitClass(node, unused);
+        }
+    }
+
+    /** The declaration and all uses in this document of the element named at {@code offset}. */
+    public Optional<List<Reference>> referencesAt(Unit unit, int offset) {
+        View v = view(unit);
+        if (v == null || inStub(v, offset)) {
+            return Optional.empty();
+        }
+        Hit hit = hitAt(v, derivedOffset(v, offset));
+        if (hit == null) {
+            return Optional.empty();
+        }
+        Element target = hit.element();
+        List<Reference> found = new ArrayList<>();
+        Set<Range> seen = new HashSet<>();
+        new NameScanner(v) {
+            @Override
+            void name(TreePath path, int[] derivedName) {
+                Element e = trees.getElement(path);
+                if (e == null || !e.equals(target) || isHelper(e)) {
+                    return;
+                }
+                Range r = originalRange(v, derivedName[0], derivedName[1]);
+                if (seen.add(r)) {
+                    Tree leaf = path.getLeaf();
+                    found.add(new Reference(r, leaf instanceof VariableTree || leaf instanceof MethodTree
+                            || leaf instanceof ClassTree));
+                }
+            }
+        }.scan(new TreePath(v.cu), null);
+        found.sort(java.util.Comparator.comparingInt(r -> r.range().start()));
+        return Optional.of(found);
+    }
+
+    /** The kind of the element named at {@code offset}, for deciding whether it can be renamed. */
+    public Optional<ElementKind> kindAt(Unit unit, int offset) {
+        View v = view(unit);
+        if (v == null || inStub(v, offset)) {
+            return Optional.empty();
+        }
+        Hit hit = hitAt(v, derivedOffset(v, offset));
+        return hit == null ? Optional.empty() : Optional.of(hit.element().getKind());
+    }
+
+    /** The declarations of the document, nested as in the source. */
+    public List<DocSymbol> symbols(Unit unit) {
+        View v = view(unit);
+        if (v == null) {
+            return List.of();
+        }
+        List<DocSymbol> result = new ArrayList<>();
+        for (Tree t : v.cu.getTypeDecls()) {
+            symbol(v, new TreePath(new TreePath(v.cu), t), result);
+        }
+        return result;
+    }
+
+    private void symbol(View v, TreePath path, List<DocSymbol> out) {
+        Tree tree = path.getLeaf();
+        if (!(tree instanceof ClassTree) && !(tree instanceof MethodTree) && !(tree instanceof VariableTree)) {
+            return;
+        }
+        int[] name = nameRange(v, tree);
+        long start = positions.getStartPosition(v.cu, tree);
+        long end = positions.getEndPosition(v.cu, tree);
+        Element element = trees.getElement(path);
+        if (name == null || start < 0 || end <= start || element == null || isHelper(element)) {
+            return;
+        }
+        Range selection = originalRange(v, name[0], name[1]);
+        Range range = originalRange(v, (int) start, (int) end);
+        for (AsyncMethod am : v.unit.methods()) {
+            if (am.name().getStartIndex() == selection.start() && am.declaration().getStop() != null) {
+                range = new Range(am.declaration().getStart().getStartIndex(),
+                        am.declaration().getStop().getStopIndex() + 1);
+            }
+        }
+        if (range.start() > selection.start() || range.end() < selection.end()) {
+            range = new Range(Math.min(range.start(), selection.start()), Math.max(range.end(), selection.end()));
+        }
+        List<DocSymbol> children = new ArrayList<>();
+        if (tree instanceof ClassTree c) {
+            for (Tree member : c.getMembers()) {
+                symbol(v, new TreePath(path, member), children);
+            }
+        }
+        String detail = "";
+        if (element instanceof ExecutableElement x) {
+            detail = "(" + String.join(", ", x.getParameters().stream()
+                    .map(p -> p.asType() + " " + p.getSimpleName()).toList()) + ")"
+                    + (x.getKind() == ElementKind.CONSTRUCTOR ? "" : " : " + x.getReturnType());
+        } else if (element instanceof VariableElement) {
+            detail = element.asType().toString();
+        }
+        out.add(new DocSymbol(simpleName(element), detail, element.getKind(), range, selection, children));
+    }
+
+    /** Names and keywords with their meaning, ordered by position and without overlaps. */
+    public List<SemanticToken> semanticTokens(Unit unit) {
+        View v = view(unit);
+        if (v == null) {
+            return List.of();
+        }
+        Map<Range, SemanticToken> byRange = new HashMap<>();
+        Map<Element, Boolean> asyncCache = new IdentityHashMap<>();
+        new NameScanner(v) {
+            @Override
+            void name(TreePath path, int[] derivedName) {
+                Element e = trees.getElement(path);
+                if (e == null || isHelper(e)) {
+                    return;
+                }
+                String type = tokenType(e.getKind());
+                if (type == null) {
+                    return;
+                }
+                Set<String> modifiers = new HashSet<>();
+                Tree leaf = path.getLeaf();
+                if (leaf instanceof VariableTree || leaf instanceof MethodTree || leaf instanceof ClassTree) {
+                    modifiers.add("declaration");
+                }
+                if (e.getModifiers().contains(Modifier.STATIC) && e.getKind() != ElementKind.PACKAGE) {
+                    modifiers.add("static");
+                }
+                if (e instanceof VariableElement && (e.getModifiers().contains(Modifier.FINAL)
+                        || e.getKind() == ElementKind.ENUM_CONSTANT)) {
+                    modifiers.add("readonly");
+                }
+                if (elements.isDeprecated(e)) {
+                    modifiers.add("deprecated");
+                }
+                if (e instanceof ExecutableElement && asyncCache.computeIfAbsent(e, x -> isAsyncMethod(x))) {
+                    modifiers.add("async");
+                }
+                Range r = originalRange(v, derivedName[0], derivedName[1]);
+                byRange.put(r, new SemanticToken(r, type, modifiers));
+            }
+        }.scan(new TreePath(v.cu), null);
+        for (AsyncMethod m : v.unit.methods()) {
+            for (var t : m.asyncModifiers()) {
+                Range r = new Range(t.getStartIndex(), t.getStopIndex() + 1);
+                byRange.put(r, new SemanticToken(r, "keyword", Set.of()));
+            }
+            if (!v.unit.blanked().contains(m)) {
+                for (var a : m.awaits()) {
+                    var t = a.AWAIT().getSymbol();
+                    Range r = new Range(t.getStartIndex(), t.getStopIndex() + 1);
+                    byRange.put(r, new SemanticToken(r, "keyword", Set.of()));
+                }
+            }
+        }
+        List<SemanticToken> sorted = new ArrayList<>(byRange.values());
+        sorted.sort(java.util.Comparator.comparingInt(t -> t.range().start()));
+        List<SemanticToken> result = new ArrayList<>();
+        int last = -1;
+        for (SemanticToken t : sorted) {
+            if (t.range().start() >= last) {
+                result.add(t);
+                last = t.range().end();
+            }
+        }
+        return result;
+    }
+
+    private static String tokenType(ElementKind kind) {
+        return switch (kind) {
+            case CLASS, RECORD, CONSTRUCTOR -> "class";
+            case INTERFACE, ANNOTATION_TYPE -> "interface";
+            case ENUM -> "enum";
+            case ENUM_CONSTANT -> "enumMember";
+            case TYPE_PARAMETER -> "typeParameter";
+            case PARAMETER -> "parameter";
+            case LOCAL_VARIABLE, RESOURCE_VARIABLE, BINDING_VARIABLE, EXCEPTION_PARAMETER -> "variable";
+            case FIELD, RECORD_COMPONENT -> "property";
+            case METHOD -> "method";
+            case PACKAGE -> "namespace";
+            default -> null;
+        };
+    }
+
+    /** True if the method is declared {@code async} in one of the documents. */
+    private boolean isAsyncMethod(Element method) {
+        TreePath path;
+        try {
+            path = trees.getPath(method);
+        } catch (RuntimeException | AssertionError e) {
+            return false;
+        }
+        if (path == null) {
+            return false;
+        }
+        View v = viewsBySource.get(path.getCompilationUnit().getSourceFile().toUri());
+        int[] name = v == null ? null : nameRange(v, path.getLeaf());
+        if (name == null) {
+            return false;
+        }
+        int start = originalRange(v, name[0], name[1]).start();
+        return v.unit.methods().stream().anyMatch(m -> m.name().getStartIndex() == start);
+    }
+
+    // --- completion
+
+    /**
+     * What can be typed at {@code offset}, for a document in which the word at the cursor was replaced by
+     * {@link #CURSOR} (so that it parses). Empty if that cannot be determined, e.g. the cursor is in a method that
+     * has syntax errors.
+     *
+     * @param replace the word that was replaced
+     * @param prefix  the part of the word before the cursor
+     */
+    public Optional<Completions> completionsAt(Unit unit, int offset, Range replace, String prefix) {
+        View v = view(unit);
+        if (v == null || inStub(v, offset)) {
+            return Optional.empty();
+        }
+        int derived = derivedOffset(v, offset);
+        TreePath select = findCursorSelect(v);
+        if (select != null) {
+            ExpressionTree receiver = select.getLeaf() instanceof MemberSelectTree s ? s.getExpression()
+                    : ((MemberReferenceTree) select.getLeaf()).getQualifierExpression();
+            return memberCompletions(select, new TreePath(select, receiver), replace, prefix);
+        }
+        int before = derived - 1;
+        while (before >= 0 && Character.isWhitespace(v.derived.charAt(before))) {
+            before--;
+        }
+        if (before >= 0 && v.derived.charAt(before) == '.') {
+            return Optional.empty(); // after a dot, but the select did not survive: let the caller try another form
+        }
+        return scopeCompletions(v, offset, pathAt(v, derived), replace, prefix);
+    }
+
+    /** The member select or reference named by the cursor, also inside the trees of a statement that javac rejects. */
+    private TreePath findCursorSelect(View v) {
+        TreePath[] found = new TreePath[1];
+        new TreePathScanner<Void, Void>() {
+            @Override
+            public Void visitMemberSelect(MemberSelectTree node, Void unused) {
+                if (found[0] == null && node.getIdentifier().contentEquals(CURSOR)) {
+                    found[0] = getCurrentPath();
+                }
+                return super.visitMemberSelect(node, unused);
+            }
+
+            @Override
+            public Void visitMemberReference(MemberReferenceTree node, Void unused) {
+                if (found[0] == null && node.getName().contentEquals(CURSOR)) {
+                    found[0] = getCurrentPath();
+                }
+                return super.visitMemberReference(node, unused);
+            }
+
+            @Override
+            public Void visitErroneous(com.sun.source.tree.ErroneousTree node, Void unused) {
+                return scan(node.getErrorTrees(), unused);
+            }
+        }.scan(new TreePath(v.cu), null);
+        return found[0];
+    }
+
+    private Optional<Completions> memberCompletions(TreePath selectPath, TreePath receiverPath, Range replace,
+                                                     String prefix) {
+        Element receiverElement = trees.getElement(receiverPath);
+        TypeMirror type = trees.getTypeMirror(receiverPath);
+        Scope scope = scopeFor(selectPath);
+        List<Completions.Candidate> candidates = new ArrayList<>();
+        if (receiverElement instanceof javax.lang.model.element.PackageElement pkg) {
+            for (Element e : pkg.getEnclosedElements()) {
+                if (e instanceof TypeElement t && t.getModifiers().contains(Modifier.PUBLIC) && !isHelper(e)) {
+                    candidates.add(candidateOf(t, null));
+                }
+            }
+            return Optional.of(new Completions(replace, prefix, true, candidates));
+        }
+        boolean typeName = receiverElement instanceof TypeElement;
+        if (typeName) {
+            type = receiverElement.asType();
+        }
+        if (type == null || type.getKind() == TypeKind.ERROR || type.getKind() == TypeKind.NONE
+                || type.getKind() == TypeKind.PACKAGE) {
+            return Optional.empty();
+        }
+        Map<String, Completions.Candidate> grouped = new java.util.LinkedHashMap<>();
+        if (type.getKind() == TypeKind.ARRAY && !typeName) {
+            grouped.put("FIELD length", new Completions.Candidate("length", ElementKind.FIELD, "int", "int length",
+                    List.of(), false, false, 1));
+        }
+        for (Element e : membersOfType(type)) {
+            ElementKind kind = e.getKind();
+            if (kind == ElementKind.CONSTRUCTOR || kind == ElementKind.STATIC_INIT
+                    || kind == ElementKind.INSTANCE_INIT || isHelper(e)) {
+                continue;
+            }
+            boolean isStatic = e.getModifiers().contains(Modifier.STATIC);
+            boolean isType = e instanceof TypeElement;
+            // A type name offers static members and member types; an expression offers instance members.
+            if (typeName ? !(isStatic || isType) : (isStatic || isType)) {
+                continue;
+            }
+            if (!isAccessibleMember(scope, e, type)) {
+                continue;
+            }
+            addGrouped(grouped, candidateOf(e, type));
+        }
+        candidates.addAll(grouped.values());
+        return Optional.of(new Completions(replace, prefix, true, candidates));
+    }
+
+    private boolean isAccessibleMember(Scope scope, Element member, TypeMirror type) {
+        if (member.getModifiers().contains(Modifier.PUBLIC)) {
+            return true;
+        }
+        if (scope == null || !(type instanceof DeclaredType d)) {
+            return !member.getModifiers().contains(Modifier.PRIVATE);
+        }
+        try {
+            return trees.isAccessible(scope, member, d);
+        } catch (RuntimeException | AssertionError e) {
+            return true;
+        }
+    }
+
+    /** All members of a type, as javac sees them; empty for types that have none. */
+    private List<Element> membersOfType(TypeMirror type) {
+        switch (type.getKind()) {
+            case DECLARED:
+                return new ArrayList<>(elements.getAllMembers((TypeElement) ((DeclaredType) type).asElement()));
+            case TYPEVAR:
+                return membersOfType(((TypeVariable) type).getUpperBound());
+            case INTERSECTION: {
+                List<Element> all = new ArrayList<>();
+                for (TypeMirror bound : ((javax.lang.model.type.IntersectionType) type).getBounds()) {
+                    all.addAll(membersOfType(bound));
+                }
+                return all;
+            }
+            case ARRAY: {
+                TypeElement object = elements.getTypeElement("java.lang.Object");
+                return object == null ? List.of() : new ArrayList<>(elements.getAllMembers(object));
+            }
+            default:
+                return List.of();
+        }
+    }
+
+    private static void addGrouped(Map<String, Completions.Candidate> grouped, Completions.Candidate c) {
+        String key = c.kind() + " " + c.name();
+        Completions.Candidate previous = grouped.get(key);
+        if (previous == null) {
+            grouped.put(key, c);
+        } else if (c.kind() == ElementKind.METHOD) {
+            grouped.put(key, new Completions.Candidate(previous.name(), previous.kind(), previous.type(),
+                    previous.detail(), previous.parameters(), previous.isStatic(), previous.deprecated(),
+                    previous.overloads() + 1));
+        }
+    }
+
+    private Completions.Candidate candidateOf(Element e, TypeMirror owner) {
+        TypeMirror type = e.asType();
+        if (owner instanceof DeclaredType d && !(e instanceof TypeElement)) {
+            try {
+                type = types.asMemberOf(d, e);
+            } catch (IllegalArgumentException ex) {
+                type = e.asType();
+            }
+        }
+        String name = simpleName(e);
+        List<String> parameters = List.of();
+        String typeText;
+        String detail;
+        if (e instanceof ExecutableElement x) {
+            List<? extends TypeMirror> parameterTypes = type instanceof ExecutableType xt ? xt.getParameterTypes()
+                    : x.getParameters().stream().map(Element::asType).toList();
+            typeText = (type instanceof ExecutableType xt ? xt.getReturnType() : x.getReturnType()).toString();
+            parameters = x.getParameters().stream().map(p -> p.getSimpleName().toString()).toList();
+            List<String> shown = new ArrayList<>();
+            for (int i = 0; i < parameterTypes.size() && i < parameters.size(); i++) {
+                shown.add(parameterTypes.get(i) + " " + parameters.get(i));
+            }
+            detail = typeText + " " + name + "(" + String.join(", ", shown) + ")";
+        } else if (e instanceof TypeElement t) {
+            typeText = t.getQualifiedName().toString();
+            detail = typeText;
+        } else {
+            typeText = type.toString();
+            detail = typeText + " " + name;
+        }
+        return new Completions.Candidate(name, e.getKind(), typeText, detail, parameters,
+                e.getModifiers().contains(Modifier.STATIC), elements.isDeprecated(e), 1);
+    }
+
+    private Scope scopeFor(TreePath path) {
+        for (TreePath p = path; p != null; p = p.getParentPath()) {
+            try {
+                Scope scope = trees.getScope(p);
+                if (scope != null) {
+                    return scope;
+                }
+            } catch (RuntimeException | AssertionError e) {
+                // javac cannot build an environment for every kind of tree
+            }
+        }
+        return null;
+    }
+
+    private Optional<Completions> scopeCompletions(View v, int offset, TreePath path, Range replace, String prefix) {
+        Scope scope = scopeFor(path);
+        if (scope == null) {
+            return Optional.empty();
+        }
+        List<Completions.Candidate> candidates = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (Scope s = scope; s != null; s = s.getEnclosingScope()) {
+            for (Element e : s.getLocalElements()) {
+                if (LOCALS.contains(e.getKind()) && !isHelper(e) && names.add(e.getSimpleName().toString())) {
+                    candidates.add(new Completions.Candidate(e.getSimpleName().toString(), e.getKind(),
+                            e.asType().toString(), e.asType() + " " + e.getSimpleName(), List.of(), false, false, 1));
+                }
+            }
+        }
+        Map<String, Completions.Candidate> grouped = new java.util.LinkedHashMap<>();
+        for (TypeElement type = scope.getEnclosingClass(); type != null; type = outerType(type)) {
+            for (Element e : elements.getAllMembers(type)) {
+                if (!MEMBER_KINDS.contains(e.getKind()) || isHelper(e) || !accessible(scope, e, type)) {
+                    continue;
+                }
+                addGrouped(grouped, candidateOf(e, type.asType()));
+            }
+        }
+        candidates.addAll(grouped.values());
+        Set<String> typeNames = new HashSet<>();
+        for (TypeElement t : visibleTypes(v)) {
+            if (typeNames.add(t.getSimpleName().toString())) {
+                candidates.add(candidateOf(t, null));
+            }
+        }
+        boolean inMethod = scope.getEnclosingMethod() != null;
+        boolean inClass = scope.getEnclosingClass() != null;
+        List<String> keywords = inMethod ? STATEMENT_KEYWORDS : inClass ? MEMBER_KEYWORDS : TOP_LEVEL_KEYWORDS;
+        for (String k : keywords) {
+            candidates.add(new Completions.Candidate(k, ElementKind.OTHER, "", k, List.of(), false, false, 1));
+        }
+        if (!inMethod && inClass) {
+            candidates.add(new Completions.Candidate("async", ElementKind.OTHER, "", "async", List.of(), false,
+                    false, 1));
+        }
+        if (inMethod && inAsyncBody(v, offset)) {
+            candidates.add(new Completions.Candidate("await", ElementKind.OTHER, "", "await", List.of(), false,
+                    false, 1));
+        }
+        return Optional.of(new Completions(replace, prefix, false, candidates));
+    }
+
+    private static boolean inAsyncBody(View v, int offset) {
+        for (AsyncMethod m : v.unit.methods()) {
+            if (m.body() != null && m.body().block() != null && m.body().getStart() != null
+                    && m.body().getStop() != null && offset >= m.body().getStart().getStartIndex()
+                    && offset <= m.body().getStop().getStopIndex()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Types that a simple name can refer to: the package of the file, {@code java.lang} and the imports. */
+    private List<TypeElement> visibleTypes(View v) {
+        List<TypeElement> result = new ArrayList<>();
+        String pkg = v.cu.getPackageName() == null ? "" : v.cu.getPackageName().toString();
+        List<String> packages = new ArrayList<>(List.of(pkg, "java.lang"));
+        for (ImportTree i : v.cu.getImports()) {
+            String name = i.getQualifiedIdentifier().toString();
+            if (i.isStatic()) {
+                continue;
+            }
+            if (name.endsWith(".*")) {
+                packages.add(name.substring(0, name.length() - 2));
+            } else {
+                TypeElement t = elements.getTypeElement(name);
+                if (t != null) {
+                    result.add(t);
+                }
+            }
+        }
+        for (String name : packages) {
+            javax.lang.model.element.PackageElement p = elements.getPackageElement(name);
+            if (p == null) {
+                continue;
+            }
+            for (Element e : p.getEnclosedElements()) {
+                if (e instanceof TypeElement t && !isHelper(t)
+                        && (t.getModifiers().contains(Modifier.PUBLIC) || name.equals(pkg))) {
+                    result.add(t);
+                }
+            }
+        }
+        return result;
+    }
+
+    // --- signature help
+
+    /** The signatures of the call whose arguments contain {@code offset}. */
+    public Optional<Signatures> signatureAt(Unit unit, int offset) {
+        View v = view(unit);
+        if (v == null || inStub(v, offset)) {
+            return Optional.empty();
+        }
+        int derived = derivedOffset(v, offset);
+        String text = v.derived;
+        for (TreePath p = pathAt(v, derived); p != null; p = p.getParentPath()) {
+            Tree leaf = p.getLeaf();
+            List<? extends ExpressionTree> args;
+            ExpressionTree select;
+            if (leaf instanceof MethodInvocationTree call) {
+                args = call.getArguments();
+                select = call.getMethodSelect();
+                if (isHelperName(new TreePath(p, select))) {
+                    continue; // what stands in for 'await'
+                }
+            } else if (leaf instanceof NewClassTree created) {
+                args = created.getArguments();
+                select = created.getIdentifier();
+            } else {
+                continue;
+            }
+            long selectEnd = positions.getEndPosition(v.cu, select);
+            long end = positions.getEndPosition(v.cu, leaf);
+            if (selectEnd < 0 || end < 0) {
+                continue;
+            }
+            int paren = (int) selectEnd;
+            while (paren < text.length() && Character.isWhitespace(text.charAt(paren))) {
+                paren++;
+            }
+            if (paren >= text.length() || text.charAt(paren) != '(' || derived <= paren) {
+                continue;
+            }
+            return signaturesOf(v, p, leaf, select, args, derived, text);
+        }
+        return Optional.empty();
+    }
+
+    private Optional<Signatures> signaturesOf(View v, TreePath callPath, Tree call, ExpressionTree select,
+                                              List<? extends ExpressionTree> args, int derived, String text) {
+        Element resolved = trees.getElement(callPath);
+        ExecutableElement resolvedMethod = resolved instanceof ExecutableElement x ? x : null;
+        List<ExecutableElement> overloads = new ArrayList<>();
+        TypeMirror receiver = null;
+        if (call instanceof NewClassTree created) {
+            Element type = trees.getElement(new TreePath(callPath, created.getIdentifier()));
+            if (resolvedMethod != null) {
+                type = resolvedMethod.getEnclosingElement();
+            }
+            if (type instanceof TypeElement t) {
+                overloads.addAll(ElementFilter.constructorsIn(t.getEnclosedElements()));
+                receiver = t.asType();
+            }
+        } else if (select instanceof MemberSelectTree s) {
+            TreePath receiverPath = new TreePath(new TreePath(callPath, select), s.getExpression());
+            Element receiverElement = trees.getElement(receiverPath);
+            receiver = trees.getTypeMirror(receiverPath);
+            if (receiverElement instanceof TypeElement t) {
+                receiver = t.asType();
+            }
+            String name = s.getIdentifier().toString();
+            if (receiver != null && receiver.getKind() != TypeKind.ERROR) {
+                for (Element e : membersOfType(receiver)) {
+                    if (e instanceof ExecutableElement x && x.getKind() == ElementKind.METHOD
+                            && x.getSimpleName().contentEquals(name) && !isHelper(x)) {
+                        overloads.add(x);
+                    }
+                }
+            }
+        } else if (select instanceof IdentifierTree id) {
+            String name = id.getName().toString();
+            if (resolvedMethod != null && resolvedMethod.getKind() == ElementKind.CONSTRUCTOR) {
+                overloads.addAll(ElementFilter.constructorsIn(
+                        resolvedMethod.getEnclosingElement().getEnclosedElements()));
+            } else if (!name.equals("this") && !name.equals("super")) {
+                Scope scope = scopeFor(callPath);
+                for (TypeElement t = scope == null ? null : scope.getEnclosingClass(); t != null; t = outerType(t)) {
+                    for (Element e : elements.getAllMembers(t)) {
+                        if (e instanceof ExecutableElement x && x.getKind() == ElementKind.METHOD
+                                && x.getSimpleName().contentEquals(name) && !isHelper(x)) {
+                            overloads.add(x);
+                        }
+                    }
+                    if (!overloads.isEmpty()) {
+                        receiver = t.asType();
+                        break;
+                    }
+                }
+            }
+        }
+        if (resolvedMethod != null && !overloads.contains(resolvedMethod)) {
+            overloads.add(resolvedMethod);
+        }
+        if (overloads.isEmpty()) {
+            return Optional.empty();
+        }
+        int active = 0;
+        for (ExpressionTree arg : args) {
+            long e = positions.getEndPosition(v.cu, arg);
+            if (e >= 0 && e <= derived && text.substring((int) e, derived).indexOf(',') >= 0) {
+                active++;
+            }
+        }
+        int chosen = -1;
+        int firstFit = -1;
+        List<Signatures.Signature> signatures = new ArrayList<>();
+        for (int i = 0; i < overloads.size(); i++) {
+            ExecutableElement x = overloads.get(i);
+            if (x.equals(resolvedMethod)) {
+                chosen = i;
+            }
+            if (firstFit < 0 && (x.getParameters().size() >= args.size() || x.isVarArgs())) {
+                firstFit = i;
+            }
+            signatures.add(signatureOf(x, receiver));
+        }
+        if (chosen < 0) {
+            chosen = Math.max(firstFit, 0);
+        }
+        ExecutableElement shown = overloads.get(chosen);
+        int parameterCount = shown.getParameters().size();
+        if (shown.isVarArgs() && parameterCount > 0 && active >= parameterCount) {
+            active = parameterCount - 1;
+        }
+        return Optional.of(new Signatures(signatures, chosen, active));
+    }
+
+    private Signatures.Signature signatureOf(ExecutableElement x, TypeMirror receiver) {
+        TypeMirror type = x.asType();
+        if (receiver instanceof DeclaredType d) {
+            try {
+                type = types.asMemberOf(d, x);
+            } catch (IllegalArgumentException e) {
+                type = x.asType();
+            }
+        }
+        List<? extends TypeMirror> parameterTypes = type instanceof ExecutableType xt ? xt.getParameterTypes()
+                : x.getParameters().stream().map(Element::asType).toList();
+        List<String> parameters = new ArrayList<>();
+        for (int i = 0; i < x.getParameters().size() && i < parameterTypes.size(); i++) {
+            String typeText = parameterTypes.get(i).toString();
+            if (x.isVarArgs() && i == x.getParameters().size() - 1 && typeText.endsWith("[]")) {
+                typeText = typeText.substring(0, typeText.length() - 2) + "...";
+            }
+            parameters.add(typeText + " " + x.getParameters().get(i).getSimpleName());
+        }
+        String ret = x.getKind() == ElementKind.CONSTRUCTOR ? ""
+                : (type instanceof ExecutableType xt ? xt.getReturnType() : x.getReturnType()) + " ";
+        String label = ret + simpleName(x) + "(" + String.join(", ", parameters) + ")";
+        return new Signatures.Signature(label, parameters, docOf(x));
     }
 
     // ---------------------------------------------------------------------------------------------------------

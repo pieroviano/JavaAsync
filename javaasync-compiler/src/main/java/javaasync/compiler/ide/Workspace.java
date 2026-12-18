@@ -184,6 +184,97 @@ public final class Workspace implements AutoCloseable {
     }
 
     /**
+     * What can be typed at {@code offset}: scope names, or members after a dot. The document is analyzed with the
+     * word at the cursor replaced by a name, so that incomplete code such as {@code list.} parses. Empty if the
+     * position cannot be analyzed, e.g. because the method around it has other syntax errors.
+     *
+     * @throws IllegalArgumentException if the workspace has no such document
+     */
+    public Optional<Completions> complete(String uri, int offset) {
+        synchronized (lock) {
+            String key = normalize(uri);
+            String text = requireText(key, uri);
+            int cursor = Math.max(0, Math.min(offset, text.length()));
+            int start = cursor;
+            while (start > 0 && Character.isJavaIdentifierPart(text.charAt(start - 1))) {
+                start--;
+            }
+            int end = cursor;
+            while (end < text.length() && Character.isJavaIdentifierPart(text.charAt(end))) {
+                end++;
+            }
+            Range word = new Range(start, end);
+            String prefix = text.substring(start, cursor);
+            String head = text.substring(0, start) + EditorSession.CURSOR;
+            // Other forms for a dot at the end of a statement that is not finished or not a statement by itself.
+            String rest = text.substring(end);
+            for (String tail : new String[] {rest, ";" + rest, "()" + rest, "();" + rest}) {
+                Optional<Completions> result = analyzeWith(key, head + tail).completionsAt(start, word, prefix);
+                if (result.isPresent()) {
+                    return result;
+                }
+            }
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * The signatures of the method or constructor that the call around {@code offset} refers to, and the argument
+     * at the position. Works in incomplete calls such as {@code f(a, }.
+     *
+     * @throws IllegalArgumentException if the workspace has no such document
+     */
+    public Optional<Signatures> signatureHelp(String uri, int offset) {
+        synchronized (lock) {
+            String key = normalize(uri);
+            String text = requireText(key, uri);
+            int cursor = Math.max(0, Math.min(offset, text.length()));
+            Optional<Signatures> result = analyzeWith(key, text).signatureAt(cursor);
+            if (result.isPresent()) {
+                return result;
+            }
+            // An unclosed call: put an argument and the parenthesis at the cursor, and end the statement if needed.
+            String head = text.substring(0, cursor) + EditorSession.CURSOR + ")";
+            for (String tail : new String[] {text.substring(cursor), ";" + text.substring(cursor)}) {
+                result = analyzeWith(key, head + tail).signatureAt(cursor);
+                if (result.isPresent()) {
+                    return result;
+                }
+            }
+            return Optional.empty();
+        }
+    }
+
+    private String requireText(String key, String uri) {
+        String text = allTexts().get(key);
+        if (text == null) {
+            throw new IllegalArgumentException("No such document: " + uri);
+        }
+        return text;
+    }
+
+    /** Analyzes a document as if it had this text, without changing the workspace. */
+    private Analysis analyzeWith(String key, String text) {
+        String previous = open.get(key);
+        Prepared preparedBefore = prepared.get(key);
+        open.put(key, text);
+        try {
+            return analyze(key);
+        } finally {
+            if (previous == null) {
+                open.remove(key);
+            } else {
+                open.put(key, previous);
+            }
+            if (preparedBefore == null) {
+                prepared.remove(key);
+            } else {
+                prepared.put(key, preparedBefore);
+            }
+        }
+    }
+
+    /**
      * Generates the Java file for a document, with all documents available to resolve what it refers to.
      * The result has no Java text if the document has errors, or if it needs a document that has errors. Never
      * throws on the contents of the documents; a failure of the compiler itself is reported as a diagnostic.

@@ -81,4 +81,58 @@ public final class Analysis {
             return session == null ? Optional.empty() : session.scopeAt(unit, offset);
         }
     }
+
+    /** The {@code await} whose keyword is at {@code offset}: the type of the operand and of the result. */
+    public Optional<AwaitInfo> awaitAt(int offset) {
+        synchronized (lock) {
+            return session == null ? Optional.empty() : session.awaitAt(unit, offset);
+        }
+    }
+
+    /** The method that contains {@code offset}. */
+    public Optional<MethodInfo> methodAt(int offset) {
+        synchronized (lock) {
+            return session == null ? Optional.empty() : session.methodAt(unit, offset);
+        }
+    }
+
+    /** The declaration and all uses in this document of the element named at {@code offset}. */
+    public Optional<List<Reference>> referencesAt(int offset) {
+        synchronized (lock) {
+            return session == null ? Optional.empty() : session.referencesAt(unit, offset);
+        }
+    }
+
+    /** The kind of the element named at {@code offset}. */
+    public Optional<javax.lang.model.element.ElementKind> kindAt(int offset) {
+        synchronized (lock) {
+            return session == null ? Optional.empty() : session.kindAt(unit, offset);
+        }
+    }
+
+    /** The declarations of the document, nested; empty if the analysis failed. */
+    public List<DocSymbol> symbols() {
+        synchronized (lock) {
+            return session == null ? List.of() : session.symbols(unit);
+        }
+    }
+
+    /** Names and keywords with their meaning, in document order. */
+    public List<SemanticToken> semanticTokens() {
+        synchronized (lock) {
+            return session == null ? List.of() : session.semanticTokens(unit);
+        }
+    }
+
+    Optional<Completions> completionsAt(int offset, Range replace, String prefix) {
+        synchronized (lock) {
+            return session == null ? Optional.empty() : session.completionsAt(unit, offset, replace, prefix);
+        }
+    }
+
+    Optional<Signatures> signatureAt(int offset) {
+        synchronized (lock) {
+            return session == null ? Optional.empty() : session.signatureAt(unit, offset);
+        }
+    }
 }
