@@ -12,7 +12,8 @@ import { listFolders } from './projectLayout';
 
 export class GeneratedFolderWatcher implements vscode.Disposable {
   private roots: string[] = [];
-  private readonly watchers = new Map<string, vscode.Disposable>();
+  // Keyed by folder; the inode tells a folder that was deleted and created again, whose old watch no longer works.
+  private readonly watchers = new Map<string, { ino: number; watcher: vscode.Disposable }>();
   private readonly timer: NodeJS.Timeout;
   private readonly onSave: vscode.Disposable;
 
@@ -33,16 +34,24 @@ export class GeneratedFolderWatcher implements vscode.Disposable {
   }
 
   refresh(): void {
-    const current = new Set(this.roots.flatMap(listFolders));
-    for (const [dir, watcher] of this.watchers) {
-      if (!current.has(dir)) {
-        watcher.dispose();
+    const current = new Map<string, number>();
+    for (const dir of this.roots.flatMap(listFolders)) {
+      try {
+        current.set(dir, fs.statSync(dir).ino);
+      } catch {
+        // deleted meanwhile
+      }
+    }
+    for (const [dir, entry] of this.watchers) {
+      if (current.get(dir) !== entry.ino) {
+        entry.watcher.dispose();
         this.watchers.delete(dir);
       }
     }
-    for (const dir of current) {
+    for (const [dir, ino] of current) {
       if (!this.watchers.has(dir)) {
-        this.watchers.set(dir, vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.java')));
+        const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.java'));
+        this.watchers.set(dir, { ino, watcher });
         // Files written before this folder was watched were possibly never reported: touch them once the watcher
         // runs. (Not a rewrite: the server may be writing a newer version at the same moment.)
         setTimeout(() => this.touch(dir), 1000);
@@ -71,7 +80,7 @@ export class GeneratedFolderWatcher implements vscode.Disposable {
   dispose(): void {
     clearInterval(this.timer);
     this.onSave.dispose();
-    this.watchers.forEach((w) => w.dispose());
+    this.watchers.forEach((w) => w.watcher.dispose());
     this.watchers.clear();
   }
 }

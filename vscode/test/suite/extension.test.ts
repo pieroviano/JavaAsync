@@ -183,6 +183,11 @@ describe('JavaAsync extension', function () {
     };
     watcher.onDidChange(record('changed'));
     watcher.onDidCreate(record('created'));
+    // A watcher on the generated folder itself: tells whether such a watcher works, and (with the one above) whether
+    // VS Code passes its events to the other watchers, which is what the extension relies on for the Java server.
+    const folderWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(path.dirname(generated)), '*'));
+    folderWatcher.onDidChange((u) => seen.push('folder watcher: changed ' + path.basename(u.fsPath)));
+    folderWatcher.onDidCreate((u) => seen.push('folder watcher: created ' + path.basename(u.fsPath)));
     // Files written from outside VS Code, one at the root and one beside the generated file: on failure, the
     // events show whether the watcher works at all or misses only the generated folder.
     const probes = [path.join(workspace, 'root.probe'), path.join(path.dirname(generated), 'generated.probe')];
@@ -198,6 +203,7 @@ describe('JavaAsync extension', function () {
         ', Main.java diagnostics: ' + JSON.stringify(vscode.languages.getDiagnostics(main).map((d) => d.message)));
     } finally {
       watcher.dispose();
+      folderWatcher.dispose();
       probes.forEach((p) => fs.rmSync(p, { force: true }));
       // Restore the source even on failure, so that the later tests start from the sample project.
       await replaceAll(greeter, original);
