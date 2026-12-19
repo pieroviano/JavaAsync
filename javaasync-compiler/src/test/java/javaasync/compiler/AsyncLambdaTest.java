@@ -398,6 +398,65 @@ class AsyncLambdaTest {
                     return await s.get();
                 }
                 """);
+        scenario("sameCaptureNameInTheBodyAndInANestedLambda", "[v:a, a, v:b, b] => returned a/b", """
+                public async CompletableFuture<String> sameCaptureNameInTheBodyAndInANestedLambda() {
+                    String first;
+                    {
+                        String x = await v("a");
+                        Runnable r = () -> t(x);
+                        r.run();
+                        first = x;
+                    }
+                    Supplier<CompletableFuture<String>> s = async () -> {
+                        String x = await v("b");
+                        Runnable q = () -> t(x);
+                        q.run();
+                        return x;
+                    };
+                    return first + "/" + await s.get();
+                }
+                """);
+        scenario("returnAnAsyncLambdaFromAnAsyncMethod", "[v:x] => returned x", """
+                public async CompletableFuture<String> returnAnAsyncLambdaFromAnAsyncMethod() {
+                    Supplier<CompletableFuture<String>> s = await lambdaInTailPosition();
+                    return await s.get();
+                }
+
+                async CompletableFuture<Supplier<CompletableFuture<String>>> lambdaInTailPosition() {
+                    return async () -> await v("x");
+                }
+                """);
+        scenario("returnAnAsyncLambdaFromAnAsyncLambda", "[v:y] => returned y", """
+                public async CompletableFuture<String> returnAnAsyncLambdaFromAnAsyncLambda() {
+                    Supplier<CompletableFuture<Supplier<CompletableFuture<String>>>> outer = async () -> {
+                        return async () -> await v("y");
+                    };
+                    Supplier<CompletableFuture<String>> inner = await outer.get();
+                    return await inner.get();
+                }
+                """);
+        scenario("anExpressionBodyThatIsAnAsyncLambda", "[v:z] => returned z", """
+                public async CompletableFuture<String> anExpressionBodyThatIsAnAsyncLambda() {
+                    Supplier<CompletableFuture<Supplier<CompletableFuture<String>>>> s = async () -> async () -> await v("z");
+                    Supplier<CompletableFuture<String>> inner = await s.get();
+                    return await inner.get();
+                }
+                """);
+        scenario("aBodyThatNeverCompletesNormally", "[v:1] => returned 1", """
+                public async CompletableFuture<String> aBodyThatNeverCompletesNormally() {
+                    Supplier<CompletableFuture<Integer>> h = async () -> {
+                        while (true) {
+                            return await v(1);
+                        }
+                    };
+                    Supplier<CompletableFuture<Integer>> g = async () -> {
+                        while (true) {
+                            await v(2);
+                        }
+                    };
+                    return "" + await h.get();
+                }
+                """);
     }
 
     private static Class<?> asyncClass;

@@ -1256,7 +1256,7 @@ public final class StateMachineGenerator {
         Map<Integer, String> locals = new HashMap<>();
         StringBuilder checks = new StringBuilder();
         for (Token name : names) {
-            String local = name.getText() + "$b" + snapshots++;
+            String local = name.getText() + "$b" + snapshots++ + suffix;
             String field = hoist(name, null);
             Variable v = model.declaration(name);
             String type = hoistedTypes.get(v.id());
@@ -2161,7 +2161,7 @@ public final class StateMachineGenerator {
             String field = hoist(name, null);
             int variable = model.declaration(name).id();
             addReplacement(i, true, () -> {
-                String local = name.getText() + "$b" + snapshots++;
+                String local = name.getText() + "$b" + snapshots++ + suffix;
                 if (renderRoot != null) {
                     renderRoot.bindings.put(variable, local);
                 }
@@ -2316,7 +2316,7 @@ public final class StateMachineGenerator {
                 return null;
             }
             return names.computeIfAbsent(first + ":" + v.id(), k -> {
-                String name = v.name() + "$c" + StateMachineGenerator.this.snapshots++;
+                String name = v.name() + "$c" + StateMachineGenerator.this.snapshots++ + suffix;
                 snapshots.computeIfAbsent(anchor, a -> new ArrayList<>())
                         .add("final " + hoistedTypes.get(v.id()) + " " + name + " = $frame." + field + ";");
                 return name;
@@ -2427,7 +2427,7 @@ public final class StateMachineGenerator {
                     + " statement of its own");
         }
         return snapshotNames.computeIfAbsent(v.id(), id -> {
-            String name = v.name() + "$c" + snapshots++;
+            String name = v.name() + "$c" + snapshots++ + suffix;
             pendingSnapshots.add("final " + hoistedTypes.get(id) + " " + name + " = $frame." + field + ";");
             return name;
         });

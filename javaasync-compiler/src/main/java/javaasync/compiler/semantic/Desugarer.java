@@ -84,22 +84,28 @@ final class Desugarer {
      */
     static OffsetMap desugar(ParsedUnit unit, List<AsyncMethod> methods, Set<AsyncMethod> blanked,
                              List<javaasync.compiler.ide.Range> stubs) {
-        return desugar(unit, methods, blanked, stubs, false);
+        return desugar(unit, methods, blanked, stubs, -1);
     }
 
     /**
-     * Like {@link #desugar(ParsedUnit, List, Set, List)}; with {@code probe}, the body of each async lambda is
+     * Like {@link #desugar(ParsedUnit, List, Set, List)}; with a {@code probeDepth} of 0 or more, the body of each
+     * async lambda with that many async lambdas around it is
      * replaced by a return of {@code Await.probe()}, which compiles for any target that returns a
      * {@code CompletableFuture} and for no other: it tells a wrong target type from an error in a body.
      */
     static OffsetMap desugar(ParsedUnit unit, List<AsyncMethod> methods, Set<AsyncMethod> blanked,
-                             List<javaasync.compiler.ide.Range> stubs, boolean probe) {
+                             List<javaasync.compiler.ide.Range> stubs, int probeDepth) {
+        boolean probe = probeDepth >= 0;
         OffsetMap map = new OffsetMap(unit.source().text());
         for (javaasync.compiler.ide.Range stub : stubs) {
             map.replace(stub.start(), stub.end(), "{ throw new java.lang.Error(); }");
         }
-        for (AsyncMethod m : methods) {
-            if (insideBlanked(m, methods, blanked) || probe && isInsideLambda(m, methods)) {
+        // Inner bodies first: where their closing text and that of the body around them share an offset, theirs comes first.
+        List<AsyncMethod> innerFirst = new java.util.ArrayList<>(methods);
+        innerFirst.sort(java.util.Comparator.comparingInt((AsyncMethod b) -> b.declaration().getStart().getStartIndex())
+                .reversed());
+        for (AsyncMethod m : innerFirst) {
+            if (insideBlanked(m, methods, blanked) || probe && lambdaDepth(m, methods) > probeDepth) {
                 continue; // its text is replaced with that of the body around it
             }
             if (blanked.contains(m)) {
@@ -119,7 +125,7 @@ final class Desugarer {
             Token open = m.bodyStart();
             Token close = m.bodyStop();
             if (m.isLambda()) {
-                if (probe) {
+                if (probe && lambdaDepth(m, methods) == probeDepth) {
                     map.replace(open.getStartIndex(), close.getStopIndex() + 1,
                             "{ return " + HELPER_CLASS + ".probe(); }");
                 } else {
@@ -187,7 +193,7 @@ final class Desugarer {
     }
 
     /** Whether {@code m} is inside the body of an async body of {@code all} that is blanked. */
-    private static boolean insideBlanked(AsyncMethod m, List<AsyncMethod> all, Set<AsyncMethod> blanked) {
+    static boolean insideBlanked(AsyncMethod m, List<AsyncMethod> all, Set<AsyncMethod> blanked) {
         for (AsyncMethod b = AsyncValidator.enclosingBody(m, all); b != null;
              b = AsyncValidator.enclosingBody(b, all)) {
             if (blanked.contains(b)) {
@@ -197,13 +203,14 @@ final class Desugarer {
         return false;
     }
 
-    private static boolean isInsideLambda(AsyncMethod m, List<AsyncMethod> all) {
+    static int lambdaDepth(AsyncMethod m, List<AsyncMethod> all) {
+        int depth = 0;
         for (AsyncMethod b = AsyncValidator.enclosingBody(m, all); b != null;
              b = AsyncValidator.enclosingBody(b, all)) {
             if (b.isLambda()) {
-                return true;
+                depth++;
             }
         }
-        return false;
+        return depth;
     }
 }

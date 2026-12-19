@@ -178,6 +178,41 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
+    void aWrongTargetOfANestedAsyncLambdaIsReported() {
+        List<Diagnostic> diagnostics = compile("""
+                void m(java.util.List<String> list) {
+                    java.util.function.Supplier<CompletableFuture<String>> s = async () -> {
+                        list.forEach(async x -> { await f(); });
+                        return "a";
+                    };
+                }
+                """);
+        assertEquals(List.of("JA1013"), diagnostics.stream().map(d -> d.code().id()).toList(), diagnostics.toString());
+        assertEquals(FIRST_MEMBER_LINE + 2, diagnostics.get(0).line());
+    }
+
+    @Test
+    void anErrorInTheParametersOfAnAsyncLambdaIsNotATargetError() {
+        List<Diagnostic> diagnostics = compile("""
+                void m() {
+                    java.util.function.Function<String, CompletableFuture<String>> f = async (Strin s) -> "x" + s.length();
+                }
+                """);
+        assertTrue(!diagnostics.isEmpty() && diagnostics.stream().noneMatch(d -> d.code().id().equals("JA1013")),
+                diagnostics.toString());
+    }
+
+    @Test
+    void aWrongTargetThatJavacAcceptsIsReported() {
+        List<Diagnostic> diagnostics = compile("""
+                void m() {
+                    java.util.function.Supplier<Object> s = async () -> 1;
+                }
+                """);
+        assertEquals(List.of("JA1013"), diagnostics.stream().map(d -> d.code().id()).toList(), diagnostics.toString());
+    }
+
+    @Test
     void aLambdaThatDoesNotReturnTheResultTypeIsReportedByJavac() {
         assertEquals(List.of("JA0002"), compile("""
                 void m() {

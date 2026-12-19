@@ -313,12 +313,18 @@ system. It builds a *desugared view* of all input files in which:
   `return result(e);`. Whether the result is `Void` is not known before `javac`
   has inferred the lambda's target, so `return;` becomes `return done();`, with a
   helper `static CompletableFuture<Void> done()`, and a body that returns no value
-  ends with `return done();`: `javac` rejects it where `T` is not `Void`. An
+  ends with `return done();`: `javac` rejects it where `T` is not `Void`. A body whose last
+  statement is a `throw`, or an endless loop (`while (true)`, `for (;;)`) with no `break` in
+  it, gets no such return, as in a method that does not return a value. An
   expression body `e` becomes `{ try { return result(e); } catch (Throwable t) ... }`.
   When `javac` rejects a lambda, the sources are attributed again with each async
-  lambda body replaced by `return probe();` (`static <T> CompletableFuture<T> probe()`);
-  an error left inside a lambda is about its target type and is reported as JA1013
-  instead of the errors that follow from it in the body. The result type `T` is taken
+  lambda body replaced by `return probe();` (`static <T> CompletableFuture<T> probe()`),
+  one nesting level at a time, so that the target of a lambda inside another one is checked
+  with the enclosing body intact; an error left inside a lambda, but not in its parameter
+  list, is about its target type and is reported as JA1013
+  instead of the errors that follow from it in the body. A target that `javac` accepts but
+  that does not return `CompletableFuture<T>` (`Supplier<Object>`) is reported as JA1013 by
+  the editor analysis too. The result type `T` is taken
   from the target type that `javac` attributed to the lambda.
 
 It then attributes this view with the JDK compiler API (`javax.tools` and

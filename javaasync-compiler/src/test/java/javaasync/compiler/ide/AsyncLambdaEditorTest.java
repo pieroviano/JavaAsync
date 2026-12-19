@@ -166,6 +166,15 @@ class AsyncLambdaEditorTest {
         assertEquals(java.split("\n").length, g.sourceMap().orElseThrow().generatedLineCount());
     }
 
+    @Test
+    void aWrongTargetThatJavacAcceptsIsReportedInTheEditor() {
+        open("""
+                        Supplier<Object> s = async () -> 1;
+                """);
+        List<String> codes = workspace.analyze(URI).problems().stream().map(p -> p.diagnostic().code().id()).toList();
+        assertEquals(List.of("JA1013"), codes);
+    }
+
     /** The identifiers of the codes that the tests compare with. */
     private static final class DiagnosticCodeIds {
         static final String JAVA = "JA0002";

@@ -198,11 +198,49 @@ public final class JavacAttribution {
         if (units.stream().noneMatch(u -> u.methods().stream().anyMatch(AsyncMethod::isLambda))) {
             return errors;
         }
+        Map<AsyncMethod, Diagnostic> wrongTarget = new java.util.LinkedHashMap<>();
+        Map<AsyncMethod, Unit> owners = new IdentityHashMap<>();
+        int deepest = 0;
+        for (Unit u : units) {
+            for (AsyncMethod m : u.methods()) {
+                if (m.isLambda()) {
+                    deepest = Math.max(deepest, Desugarer.lambdaDepth(m, u.methods()));
+                }
+            }
+        }
+        // Level by level: the lambdas around the ones probed keep their bodies, so that a wrong target of a nested
+        // lambda is found too. The lambdas inside one with a wrong target are left alone: their errors follow from it.
+        for (int depth = 0; depth <= deepest; depth++) {
+            probeLevel(units, files, depth, wrongTarget, owners);
+        }
+        if (wrongTarget.isEmpty()) {
+            return errors;
+        }
+        List<Diagnostic> result = new ArrayList<>();
+        for (Diagnostic e : errors) {
+            boolean covered = false;
+            for (Map.Entry<AsyncMethod, Unit> o : owners.entrySet()) {
+                Unit u = o.getValue();
+                covered |= e.source().equals(u.parsed().source().name()) && inside(u, o.getKey(), offsetOf(u, e));
+            }
+            if (!covered) {
+                result.add(e);
+            }
+        }
+        wrongTarget.forEach((m, e) -> result.add(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET,
+                owners.get(m).parsed().source().name(), m.name().getLine(), m.name().getCharPositionInLine() + 1,
+                TARGET_MESSAGE + ": " + e.message().replaceFirst("^javac: ", ""))));
+        return result;
+    }
+
+    /** Attributes the sources with the async lambdas at {@code depth} probed; adds those that have an error left. */
+    private static void probeLevel(List<Unit> units, StandardJavaFileManager files, int depth,
+                                   Map<AsyncMethod, Diagnostic> wrongTarget, Map<AsyncMethod, Unit> owners) {
         Map<URI, Unit> probeUnits = new HashMap<>();
         Map<Unit, OffsetMap> maps = new IdentityHashMap<>();
         List<JavaFileObject> sources = new ArrayList<>();
         for (Unit u : units) {
-            OffsetMap map = Desugarer.desugar(u.parsed(), u.methods(), Set.of(), List.of(), true);
+            OffsetMap map = Desugarer.desugar(u.parsed(), u.methods(), Set.of(), List.of(), depth);
             JavaFileObject file = new Source(u.outputPath(), map.apply());
             maps.put(u, map);
             probeUnits.put(file.toUri(), u);
@@ -224,39 +262,35 @@ public final class JavacAttribution {
                 probeErrors.add(toDiagnostic(d, probeUnits, maps));
             }
         }
-        Map<AsyncMethod, Diagnostic> wrongTarget = new java.util.LinkedHashMap<>();
-        Map<AsyncMethod, Unit> owners = new IdentityHashMap<>();
         for (Unit u : units) {
             for (AsyncMethod m : u.methods()) {
-                if (!m.isLambda() || insideLambda(m, u.methods())) {
+                if (!m.isLambda() || Desugarer.lambdaDepth(m, u.methods()) != depth
+                        || insideWrongTarget(m, u.methods(), wrongTarget)) {
                     continue;
                 }
                 for (Diagnostic e : probeErrors) {
-                    if (e.source().equals(u.parsed().source().name()) && inside(u, m, offsetOf(u, e))) {
+                    int at = offsetOf(u, e);
+                    // An error in the parameters, such as an unknown type, is not about the target: javac reports that at the
+                    // start of the lambda.
+                    boolean inParameters = at > m.parameters().getStart().getStartIndex()
+                            && at <= m.parameters().getStop().getStopIndex();
+                    if (!inParameters && e.source().equals(u.parsed().source().name()) && inside(u, m, at)) {
                         wrongTarget.putIfAbsent(m, e);
                         owners.put(m, u);
                     }
                 }
             }
         }
-        if (wrongTarget.isEmpty()) {
-            return errors;
-        }
-        List<Diagnostic> result = new ArrayList<>();
-        for (Diagnostic e : errors) {
-            boolean covered = false;
-            for (Map.Entry<AsyncMethod, Unit> o : owners.entrySet()) {
-                Unit u = o.getValue();
-                covered |= e.source().equals(u.parsed().source().name()) && inside(u, o.getKey(), offsetOf(u, e));
-            }
-            if (!covered) {
-                result.add(e);
+    }
+
+    private static boolean insideWrongTarget(AsyncMethod m, List<AsyncMethod> all,
+                                             Map<AsyncMethod, Diagnostic> wrongTarget) {
+        for (AsyncMethod b = AsyncValidator.enclosingBody(m, all); b != null; b = AsyncValidator.enclosingBody(b, all)) {
+            if (wrongTarget.containsKey(b)) {
+                return true;
             }
         }
-        wrongTarget.forEach((m, e) -> result.add(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET,
-                owners.get(m).parsed().source().name(), m.name().getLine(), m.name().getCharPositionInLine() + 1,
-                TARGET_MESSAGE + ": " + e.message().replaceFirst("^javac: ", ""))));
-        return result;
+        return false;
     }
 
     static final String TARGET_MESSAGE = "the target type of an async lambda must be a functional interface whose"
@@ -313,6 +347,54 @@ public final class JavacAttribution {
         }
         return Diagnostic.error(DiagnosticCode.JAVA, u.parsed().source().name(), line, offset - lineStart + 1,
                 message);
+    }
+
+    /** The check of the target type of an async lambda: its problem, or the {@code T} of its {@code CompletableFuture<T>}. */
+    record LambdaTarget(String problem, TypeMirror argument) {
+    }
+
+    static LambdaTarget lambdaTarget(Trees trees, Types types, javax.lang.model.util.Elements elements, TreePath path) {
+        TypeMirror target = trees.getTypeMirror(path);
+        TypeMirror returned = target instanceof DeclaredType d ? descriptorReturn(types, elements, d) : null;
+        if (!(returned instanceof DeclaredType future) || !(future.asElement() instanceof TypeElement te)
+                || !te.getQualifiedName().contentEquals("java.util.concurrent.CompletableFuture")
+                || future.getTypeArguments().size() != 1) {
+            return new LambdaTarget(TARGET_MESSAGE + ", found '" + (returned != null ? returned : target)
+                    + "' as the result", null);
+        }
+        TypeMirror argument = future.getTypeArguments().get(0);
+        if (argument.getKind() == TypeKind.WILDCARD) {
+            return new LambdaTarget(TARGET_MESSAGE + " with a type argument that is not a wildcard, found '"
+                    + returned + "'", null);
+        }
+        return new LambdaTarget(null, argument);
+    }
+
+    /** The return type of the single abstract method of a functional interface type, as a member of it. */
+    private static TypeMirror descriptorReturn(Types types, javax.lang.model.util.Elements elements, DeclaredType type) {
+        if (!(type.asElement() instanceof TypeElement te)) {
+            return null;
+        }
+        List<ExecutableElement> abstractMethods = new ArrayList<>();
+        for (Element member : elements.getAllMembers(te)) {
+            if (member instanceof ExecutableElement m && m.getKind() == ElementKind.METHOD
+                    && m.getModifiers().contains(Modifier.ABSTRACT) && !isObjectMethod(m)) {
+                abstractMethods.add(m);
+            }
+        }
+        abstractMethods.removeIf(a -> abstractMethods.stream()
+                .anyMatch(b -> b != a && elements.overrides(b, a, te)));
+        if (abstractMethods.size() != 1) {
+            return null;
+        }
+        return ((ExecutableType) types.asMemberOf(type, abstractMethods.get(0))).getReturnType();
+    }
+
+    private static boolean isObjectMethod(ExecutableElement m) {
+        String name = m.getSimpleName().toString();
+        int parameters = m.getParameters().size();
+        return name.equals("equals") && parameters == 1 || name.equals("hashCode") && parameters == 0
+                || name.equals("toString") && parameters == 0;
     }
 
     /** Collects the facts about the async methods of one compilation unit. */
@@ -411,53 +493,16 @@ public final class JavacAttribution {
         /** The {@code T} of the {@code CompletableFuture<T>} that the functional interface of the lambda returns. */
         private void recordLambdaResult(AsyncMethod lambda, TreePath path) {
             Token at = lambda.name();
-            TypeMirror target = trees.getTypeMirror(path);
-            TypeMirror returned = target instanceof DeclaredType d ? descriptorReturn(d) : null;
-            if (!(returned instanceof DeclaredType future) || !(future.asElement() instanceof TypeElement te)
-                    || !te.getQualifiedName().contentEquals("java.util.concurrent.CompletableFuture")
-                    || future.getTypeArguments().size() != 1) {
+            LambdaTarget target = lambdaTarget(trees, types, elements, path);
+            if (target.problem() != null) {
                 targetErrors.add(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET, unit.parsed().source().name(),
-                        at.getLine(), at.getCharPositionInLine() + 1, TARGET_MESSAGE + ", found '"
-                                + (returned != null ? returned : target) + "' as the result"));
+                        at.getLine(), at.getCharPositionInLine() + 1, target.problem()));
                 return;
             }
-            TypeMirror argument = future.getTypeArguments().get(0);
-            if (argument.getKind() == TypeKind.WILDCARD) {
-                targetErrors.add(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET, unit.parsed().source().name(),
-                        at.getLine(), at.getCharPositionInLine() + 1, TARGET_MESSAGE
-                                + " with a type argument that is not a wildcard, found '" + returned + "'"));
-                return;
-            }
+            TypeMirror argument = target.argument();
             boolean isVoid = argument instanceof DeclaredType v && v.asElement() instanceof TypeElement ve
                     && ve.getQualifiedName().contentEquals("java.lang.Void");
             lambdaResults.put(at.getStartIndex(), new SemanticModel.LambdaResult(print(argument), isVoid));
-        }
-
-        /** The return type of the single abstract method of a functional interface type, as a member of it. */
-        private TypeMirror descriptorReturn(DeclaredType type) {
-            if (!(type.asElement() instanceof TypeElement te)) {
-                return null;
-            }
-            List<ExecutableElement> abstractMethods = new ArrayList<>();
-            for (Element member : elements.getAllMembers(te)) {
-                if (member instanceof ExecutableElement m && m.getKind() == ElementKind.METHOD
-                        && m.getModifiers().contains(Modifier.ABSTRACT) && !isObjectMethod(m)) {
-                    abstractMethods.add(m);
-                }
-            }
-            abstractMethods.removeIf(a -> abstractMethods.stream()
-                    .anyMatch(b -> b != a && elements.overrides(b, a, te)));
-            if (abstractMethods.size() != 1) {
-                return null;
-            }
-            return ((ExecutableType) types.asMemberOf(type, abstractMethods.get(0))).getReturnType();
-        }
-
-        private static boolean isObjectMethod(ExecutableElement m) {
-            String name = m.getSimpleName().toString();
-            int parameters = m.getParameters().size();
-            return name.equals("equals") && parameters == 1 || name.equals("hashCode") && parameters == 0
-                    || name.equals("toString") && parameters == 0;
         }
 
         /** The desugarer wraps an async body as {@code { try BODY ... }} or {@code { try { if (true) BODY } ... }}. */

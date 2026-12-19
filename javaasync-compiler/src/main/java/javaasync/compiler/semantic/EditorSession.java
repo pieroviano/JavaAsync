@@ -5,6 +5,7 @@ import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.ImportTree;
+import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
@@ -47,6 +48,7 @@ import javaasync.compiler.ide.SemanticToken;
 import javaasync.compiler.ide.Signatures;
 import javaasync.compiler.ide.TypeInfo;
 import javaasync.compiler.parse.ParsedUnit;
+import org.antlr.v4.runtime.Token;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -213,6 +215,59 @@ public final class EditorSession {
             if (seen.computeIfAbsent(v.unit, k -> new HashSet<>()).add(p.range() + p.diagnostic().message())) {
                 problems.computeIfAbsent(v.unit, k -> new ArrayList<>()).add(p);
             }
+        }
+        for (View v : views.values()) {
+            checkLambdaTargets(v);
+        }
+    }
+
+    /**
+     * A target type that javac accepts but an async lambda cannot have, such as {@code Supplier<Object>}, is
+     * reported as the compiler reports it. A lambda that has other problems is left alone.
+     */
+    private void checkLambdaTargets(View v) {
+        if (v.cu == null) {
+            return;
+        }
+        Map<Integer, AsyncMethod> lambdas = new HashMap<>();
+        for (AsyncMethod m : v.unit.methods()) {
+            int start = m.parameters().getStart().getStartIndex();
+            boolean stubbed = v.unit.stubs().stream().anyMatch(r -> start >= r.start() && start < r.end());
+            if (m.isLambda() && !v.unit.blanked().contains(m) && !stubbed
+                    && !Desugarer.insideBlanked(m, v.unit.methods(), v.unit.blanked())) {
+                lambdas.put(v.map.toDerived(start), m);
+            }
+        }
+        if (lambdas.isEmpty()) {
+            return;
+        }
+        List<Problem> found = new ArrayList<>();
+        new TreePathScanner<Void, Void>() {
+            @Override
+            public Void visitLambdaExpression(LambdaExpressionTree lambda, Void unused) {
+                AsyncMethod m = lambdas.get((int) positions.getStartPosition(v.cu, lambda));
+                if (m != null) {
+                    TreePath path = new TreePath(getCurrentPath(), lambda);
+                    int from = m.declaration().getStart().getStartIndex();
+                    int to = m.declaration().getStop().getStopIndex() + 1;
+                    boolean hasProblem = problems(v.unit).stream()
+                            .anyMatch(p -> p.range().start() < to && p.range().end() > from);
+                    if (!hasProblem && trees.getTypeMirror(path) != null
+                            && trees.getTypeMirror(path).getKind() == TypeKind.DECLARED) {
+                        var target = JavacAttribution.lambdaTarget(trees, types, elements, path);
+                        if (target.problem() != null) {
+                            Token at = m.name();
+                            found.add(new Problem(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET,
+                                    v.unit.parsed().source().name(), at.getLine(), at.getCharPositionInLine() + 1,
+                                    target.problem()), new Range(at.getStartIndex(), at.getStopIndex() + 1)));
+                        }
+                    }
+                }
+                return super.visitLambdaExpression(lambda, unused);
+            }
+        }.scan(v.cu, null);
+        if (!found.isEmpty()) {
+            problems.computeIfAbsent(v.unit, k -> new ArrayList<>()).addAll(found);
         }
     }
 

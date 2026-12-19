@@ -66,7 +66,43 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             }
             List<JavaAsyncParser.BlockStatementContext> statements = l.block().blockStatement();
             return statements.isEmpty() || statements.get(statements.size() - 1).statement() == null
-                    || statements.get(statements.size() - 1).statement().THROW() == null;
+                    || !cannotCompleteNormally(statements.get(statements.size() - 1).statement());
+        }
+
+        /**
+         * A {@code throw}, or an endless loop with no {@code break} in it, also at the end of a block: javac accepts
+         * such a body for a lambda that returns a value, so no {@code return} may follow it.
+         */
+        private static boolean cannotCompleteNormally(JavaAsyncParser.StatementContext s) {
+            if (s.THROW() != null) {
+                return true;
+            }
+            if (s.block() != null) {
+                List<JavaAsyncParser.BlockStatementContext> inner = s.block().blockStatement();
+                return !inner.isEmpty() && inner.get(inner.size() - 1).statement() != null
+                        && cannotCompleteNormally(inner.get(inner.size() - 1).statement());
+            }
+            boolean endless = false;
+            if (s.WHILE() != null && s.DO() == null) {
+                endless = "true".equals(s.expression(0).getText());
+            } else if (s.FOR() != null) {
+                JavaAsyncParser.ForControlContext c = s.forControl();
+                endless = c.enhancedForControl() == null
+                        && (c.expression() == null || "true".equals(c.expression().getText()));
+            }
+            return endless && !containsBreak(s);
+        }
+
+        private static boolean containsBreak(org.antlr.v4.runtime.tree.ParseTree t) {
+            if (t instanceof JavaAsyncParser.StatementContext st && st.BREAK() != null) {
+                return true;
+            }
+            for (int i = 0; i < t.getChildCount(); i++) {
+                if (containsBreak(t.getChild(i))) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -188,7 +224,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         AsyncMethod innermost = null;
         for (AsyncMethod other : all) {
             if (other != m && other.body().getStart() != null && other.body().getStop() != null
-                    && other.body().getStart().getStartIndex() < start
+                    && other.body().getStart().getStartIndex() <= start
                     && start < other.body().getStop().getStopIndex()
                     && (innermost == null
                             || other.body().getStart().getStartIndex() > innermost.body().getStart().getStartIndex())) {
