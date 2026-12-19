@@ -1,0 +1,36 @@
+package examples.features;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
+
+/**
+ * Async lambdas. {@code async} before a lambda makes its body work like an async method body. The lambda's target
+ * interface must return a {@code CompletableFuture<T>} or a {@code CompletionStage<T>}.
+ */
+public class Lambdas {
+
+    private final Function<String, CompletableFuture<String>> fetch;
+
+    public Lambdas(Function<String, CompletableFuture<String>> fetch) {
+        this.fetch = fetch;
+    }
+
+    /** An async lambda with an expression body, used as the function of {@code thenCompose}. */
+    public CompletableFuture<Integer> lengthOf(CompletableFuture<String> key) {
+        return key.thenCompose(async k -> (await fetch.apply(k)).length());
+    }
+
+    /** An async lambda with a block body, passed on like any other function. */
+    public async CompletableFuture<String> joinAll(List<String> keys) {
+        Function<String, CompletableFuture<String>> loud = async k -> {
+            String value = await fetch.apply(k);
+            return value.toUpperCase();
+        };
+        StringBuilder all = new StringBuilder();
+        for (String k : keys) {
+            all.append(await loud.apply(k));
+        }
+        return all.toString();
+    }
+}

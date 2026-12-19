@@ -162,6 +162,53 @@ class ExamplesTest {
                 new CompletableFuture<Void>()));
     }
 
+    @Test
+    void asyncLambdas() throws Exception {
+        java.util.function.Function<String, CompletableFuture<String>> fetch =
+                k -> CompletableFuture.supplyAsync(() -> k + k);
+        Object lambdas = create("examples.features.Lambdas", fetch);
+        CompletableFuture<String> key = new CompletableFuture<>();
+        CompletableFuture<?> length = start(lambdas, "lengthOf", key);
+        key.complete("abc");
+        assertEquals(6, length.get(10, TimeUnit.SECONDS));
+        assertEquals("AABB", await(lambdas, "joinAll", List.of("a", "b")));
+    }
+
+    @Test
+    void awaitOnExecutorAlwaysContinuesThere() throws Exception {
+        ExecutorService ui = Executors.newSingleThreadExecutor(r -> new Thread(r, "ui"));
+        try {
+            Object e = create("examples.features.OnExecutor");
+            assertEquals("x rendered on ui", await(e, "render", CompletableFuture.completedFuture("x"), ui));
+            CompletableFuture<String> later = new CompletableFuture<>();
+            CompletableFuture<?> result = start(e, "render", later, ui);
+            later.complete("y");
+            assertEquals("y rendered on ui", result.get(10, TimeUnit.SECONDS));
+        } finally {
+            ui.shutdownNow();
+        }
+    }
+
+    @Test
+    void awaitInSwitches() throws Exception {
+        Object s = create("examples.features.Switches");
+        Class<?> status = loader().loadClass("examples.features.Switches$Status");
+        Object[] values = status.getEnumConstants();
+        CompletableFuture<String> reason = new CompletableFuture<>();
+        CompletableFuture<?> late = start(s, "label", CompletableFuture.completedFuture(values[1]), reason);
+        assertFalse(late.isDone());
+        reason.complete("weather");
+        assertEquals("late: weather", late.get(10, TimeUnit.SECONDS));
+        assertEquals("on its way", await(s, "label", CompletableFuture.completedFuture(values[0]), reason));
+        assertEquals("waiting for weather", await(s, "label", CompletableFuture.completedFuture(values[2]), reason));
+
+        CompletableFuture<String> unit = CompletableFuture.completedFuture("kg");
+        assertEquals("nothing", await(s, "describe", null, unit));
+        assertEquals("3 kg", await(s, "describe", 3, unit));
+        assertEquals("other", await(s, "describe", -3, unit));
+        assertEquals("text: t", await(s, "describe", "t", unit));
+    }
+
     /** Generated code is meant to be read: review changes to these files like any other code change. */
     @Test
     void generatedCodeMatchesGoldenFiles() throws IOException {

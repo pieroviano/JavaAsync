@@ -1,0 +1,20 @@
+package examples.features;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+
+/**
+ * {@code await e on x}: the code after this await always runs as a task on {@code x}, even when {@code e} is already
+ * complete. A plain {@code await} continues on the thread that completed the stage.
+ */
+public class OnExecutor {
+
+    static String name() {
+        return Thread.currentThread().getName();
+    }
+
+    public async CompletableFuture<String> render(CompletableFuture<String> data, Executor ui) {
+        String value = await data on ui;
+        return value + " rendered on " + name();
+    }
+}

@@ -1,0 +1,37 @@
+package examples.features;
+
+import java.util.concurrent.CompletableFuture;
+
+/** {@code await} in switch expressions, in {@code yield}, and in a switch with patterns and {@code case null}. */
+public class Switches {
+
+    public enum Status { SHIPPED, DELAYED, PENDING }
+
+    public async CompletableFuture<String> label(CompletableFuture<Status> status, CompletableFuture<String> reason) {
+        return switch (await status) {
+            case SHIPPED -> "on its way";
+            case DELAYED -> "late: " + await reason;
+            case PENDING -> {
+                String r = await reason;
+                yield r.isEmpty() ? "processing" : "waiting for " + r;
+            }
+        };
+    }
+
+    public async CompletableFuture<String> describe(Object value, CompletableFuture<String> unit) {
+        switch (value) {
+            case null -> {
+                return "nothing";
+            }
+            case Integer i when i > 0 -> {
+                return i + " " + await unit;
+            }
+            case String s -> {
+                return "text: " + s;
+            }
+            default -> {
+                return "other";
+            }
+        }
+    }
+}
