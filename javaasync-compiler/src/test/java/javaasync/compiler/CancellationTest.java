@@ -74,6 +74,17 @@ class CancellationTest {
                     }
                 }
 
+                public async(cancellable) CompletableFuture<String> awaitInFinally(CompletableFuture<String> f,
+                                                                                    CompletableFuture<Integer> g) {
+                    try {
+                        return await f;
+                    } finally {
+                        log.add("fin start");
+                        int y = await g;
+                        log.add("fin after " + y);
+                    }
+                }
+
                 public async(cancellable) CompletableFuture<String> onExecutor(CompletableFuture<String> gate,
                                                                                 Executor ex) {
                     String s = await gate on ex;
@@ -271,6 +282,19 @@ class CancellationTest {
         assertEquals(List.of("finally"), log(c));
         gate.complete("w");
         assertEquals(List.of("finally"), log(c));
+    }
+
+    @Test
+    void anAwaitInFinallyAfterTheCancellationThrowsToo() throws Exception {
+        Object c = create();
+        CompletableFuture<String> f = new CompletableFuture<>();
+        CompletableFuture<Integer> g = new CompletableFuture<>();
+        CompletableFuture<String> result = call(c, "awaitInFinally", f, g);
+        result.cancel(true);
+        f.complete("v");
+        g.complete(1);
+        assertEquals(List.of("fin start"), log(c));
+        assertTrue(result.isCancelled());
     }
 
     @Test

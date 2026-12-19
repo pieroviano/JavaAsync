@@ -164,6 +164,8 @@ would continue at once, after the method's own future was cancelled throws `Canc
 
 - `catch` and `finally` run as for any exception. A `catch (RuntimeException e)` sees the cancellation, which
   is why plain `async` keeps its behavior.
+- After a cancellation every later `await` throws `CancellationException`, including one in a `catch` or
+  `finally`, so cleanup in a `finally` must not depend on an `await`.
 - The awaited stage is not cancelled, because other callers may share it (option C below).
 - Code between two awaits is never interrupted. A loop that does not await is not stopped.
 - Cancelling after the future completed has no effect.

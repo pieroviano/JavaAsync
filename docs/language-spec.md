@@ -230,6 +230,8 @@ public async(cancellable) CompletableFuture<Report> build(List<Part> parts) { ..
   any other, and a `catch (RuntimeException e)` sees it. If the body catches it and
   completes normally, the value is discarded, because the future is already cancelled.
   This is why the behavior is opt-in.
+- After a cancellation, every later `await` throws `CancellationException`, including one
+  in a `catch` or `finally`. Cleanup in a `finally` must not depend on an `await`.
 - The awaited stage is **not** cancelled: other code may share it.
 - Code between awaits is never interrupted, and `Thread.interrupt` is not used. The
   method's own future reaches the caller only at the first suspension, so a cancellation
