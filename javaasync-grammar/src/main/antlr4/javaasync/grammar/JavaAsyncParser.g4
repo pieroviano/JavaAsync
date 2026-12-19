@@ -709,7 +709,7 @@ componentPattern :
     ;
 
 lambdaExpression
-    : lambdaParameters '->' lambdaBody
+    : ASYNC? lambdaParameters '->' lambdaBody // JavaAsync: 'async' before the parameters makes an async lambda
     ;
 
 lambdaParameters

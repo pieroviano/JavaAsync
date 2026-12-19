@@ -78,9 +78,10 @@ public abstract class JavaAsyncParserBase extends Parser {
     }
 
     /**
-     * Whether {@code ctx} lies in the body of an {@code async} method. Lambda bodies inside an async method
-     * count as inside it, so that a misplaced {@code await} gets a semantic diagnostic rather than a parse error.
-     * A nested type body (anonymous, local or member class) starts a new, non-async context.
+     * Whether {@code ctx} lies in the body of an {@code async} method or of an {@code async} lambda; the nearest
+     * enclosing async body wins. An ordinary lambda inside one counts as inside it, so that a misplaced
+     * {@code await} gets a semantic diagnostic rather than a parse error. A nested type body (anonymous, local or
+     * member class) starts a new, non-async context.
      *
      * <p>Uses only the parent chain, which exists while the parser predicts, so it is safe in semantic predicates.
      */
@@ -88,6 +89,10 @@ public abstract class JavaAsyncParserBase extends Parser {
         for (RuleContext c = ctx; c != null; c = c.parent) {
             if (c instanceof JavaAsyncParser.MethodBodyContext) {
                 return isAsyncMember(c);
+            }
+            if (c instanceof JavaAsyncParser.LambdaBodyContext
+                    && c.parent instanceof JavaAsyncParser.LambdaExpressionContext lambda && lambda.ASYNC() != null) {
+                return true;
             }
             if (isTypeBody(c)) {
                 return false;

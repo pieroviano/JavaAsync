@@ -6,6 +6,7 @@ import com.sun.source.tree.EnhancedForLoopTree;
 import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.IfTree;
+import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
@@ -38,12 +39,17 @@ import java.util.Set;
 import javaasync.compiler.Diagnostic;
 import javaasync.compiler.DiagnosticCode;
 import javaasync.compiler.analysis.AsyncMethod;
+import javaasync.compiler.analysis.AsyncValidator;
 import javaasync.compiler.parse.ParsedUnit;
+import org.antlr.v4.runtime.Token;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.ExecutableType;
 import javax.lang.model.type.IntersectionType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
@@ -159,20 +165,127 @@ public final class JavacAttribution {
                 }
             }
             if (!errors.isEmpty()) {
-                return new Result(List.of(), errors);
+                return new Result(List.of(), refineLambdaErrors(units, files, errors, unitsBySource));
             }
 
             Map<Unit, SemanticModel> models = new IdentityHashMap<>();
+            List<Diagnostic> targetErrors = new ArrayList<>();
             for (CompilationUnitTree cu : trees) {
                 Unit u = unitsBySource.get(cu.getSourceFile().toUri());
                 if (u != null) {
-                    models.put(u, new Collector(task, cu, u, maps.get(u), texts.get(u)).collect());
+                    Collector collector2 = new Collector(task, cu, u, maps.get(u), texts.get(u));
+                    models.put(u, collector2.collect());
+                    targetErrors.addAll(collector2.targetErrors);
                 }
+            }
+            if (!targetErrors.isEmpty()) {
+                return new Result(List.of(), targetErrors);
             }
             return new Result(units.stream().map(models::get).toList(), List.of());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * An error inside an async lambda may come from the target type of the lambda, for example a {@code Consumer}
+     * that returns nothing. The sources are attributed again with the bodies of the lambdas replaced by a probe, which
+     * compiles for any target that returns a {@code CompletableFuture}; an error left inside a lambda then is
+     * about its target, and is reported as such, instead of the errors that follow from it in the body.
+     */
+    private static List<Diagnostic> refineLambdaErrors(List<Unit> units, StandardJavaFileManager files,
+                                                       List<Diagnostic> errors, Map<URI, Unit> unitsBySource) {
+        if (units.stream().noneMatch(u -> u.methods().stream().anyMatch(AsyncMethod::isLambda))) {
+            return errors;
+        }
+        Map<URI, Unit> probeUnits = new HashMap<>();
+        Map<Unit, OffsetMap> maps = new IdentityHashMap<>();
+        List<JavaFileObject> sources = new ArrayList<>();
+        for (Unit u : units) {
+            OffsetMap map = Desugarer.desugar(u.parsed(), u.methods(), Set.of(), List.of(), true);
+            JavaFileObject file = new Source(u.outputPath(), map.apply());
+            maps.put(u, map);
+            probeUnits.put(file.toUri(), u);
+            sources.add(file);
+        }
+        sources.add(new Source(Desugarer.HELPER_PATH, Desugarer.HELPER_SOURCE));
+        DiagnosticCollector<JavaFileObject> probe = new DiagnosticCollector<>();
+        try {
+            JavacTask task = (JavacTask) systemCompiler().getTask(null, files, probe,
+                    List.of("-proc:none", "-implicit:none", "-Xlint:none"), null, sources);
+            task.parse();
+            task.analyze();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        List<Diagnostic> probeErrors = new ArrayList<>();
+        for (javax.tools.Diagnostic<? extends JavaFileObject> d : probe.getDiagnostics()) {
+            if (d.getKind() == javax.tools.Diagnostic.Kind.ERROR) {
+                probeErrors.add(toDiagnostic(d, probeUnits, maps));
+            }
+        }
+        Map<AsyncMethod, Diagnostic> wrongTarget = new java.util.LinkedHashMap<>();
+        Map<AsyncMethod, Unit> owners = new IdentityHashMap<>();
+        for (Unit u : units) {
+            for (AsyncMethod m : u.methods()) {
+                if (!m.isLambda() || insideLambda(m, u.methods())) {
+                    continue;
+                }
+                for (Diagnostic e : probeErrors) {
+                    if (e.source().equals(u.parsed().source().name()) && inside(u, m, offsetOf(u, e))) {
+                        wrongTarget.putIfAbsent(m, e);
+                        owners.put(m, u);
+                    }
+                }
+            }
+        }
+        if (wrongTarget.isEmpty()) {
+            return errors;
+        }
+        List<Diagnostic> result = new ArrayList<>();
+        for (Diagnostic e : errors) {
+            boolean covered = false;
+            for (Map.Entry<AsyncMethod, Unit> o : owners.entrySet()) {
+                Unit u = o.getValue();
+                covered |= e.source().equals(u.parsed().source().name()) && inside(u, o.getKey(), offsetOf(u, e));
+            }
+            if (!covered) {
+                result.add(e);
+            }
+        }
+        wrongTarget.forEach((m, e) -> result.add(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET,
+                owners.get(m).parsed().source().name(), m.name().getLine(), m.name().getCharPositionInLine() + 1,
+                TARGET_MESSAGE + ": " + e.message().replaceFirst("^javac: ", ""))));
+        return result;
+    }
+
+    static final String TARGET_MESSAGE = "the target type of an async lambda must be a functional interface whose"
+            + " method returns CompletableFuture<T>";
+
+    private static boolean insideLambda(AsyncMethod m, List<AsyncMethod> all) {
+        for (AsyncMethod b = AsyncValidator.enclosingBody(m, all); b != null; b = AsyncValidator.enclosingBody(b, all)) {
+            if (b.isLambda()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean inside(Unit u, AsyncMethod m, int offset) {
+        return m.declaration().getStop() != null && offset >= m.declaration().getStart().getStartIndex()
+                && offset <= m.declaration().getStop().getStopIndex() + 1;
+    }
+
+    /** The offset in the source of the unit that a diagnostic points at. */
+    private static int offsetOf(Unit u, Diagnostic d) {
+        String text = u.parsed().source().text();
+        int offset = 0;
+        for (int line = 1; line < d.line() && offset < text.length(); offset++) {
+            if (text.charAt(offset) == '\n') {
+                line++;
+            }
+        }
+        return Math.min(offset + Math.max(d.column() - 1, 0), text.length());
     }
 
     private static Diagnostic toDiagnostic(javax.tools.Diagnostic<? extends JavaFileObject> d,
@@ -213,6 +326,11 @@ public final class JavacAttribution {
         private final String derived;
         private final Set<Integer> asyncBodies = new HashSet<>(); // derived start offsets
         private final Deque<Boolean> inAsync = new ArrayDeque<>();
+        private final Map<Integer, AsyncMethod> asyncLambdas = new HashMap<>(); // by derived offset of the parameters
+        private final Map<Integer, SemanticModel.LambdaResult> lambdaResults = new HashMap<>();
+        final List<Diagnostic> targetErrors = new ArrayList<>();
+        private final Unit unit;
+        private final javax.lang.model.util.Elements elements;
 
         private final Map<Element, SemanticModel.Variable> variables = new HashMap<>();
         private final Map<Integer, Optional<String>> awaitTypes = new HashMap<>();
@@ -234,8 +352,14 @@ public final class JavacAttribution {
             this.cu = cu;
             this.map = map;
             this.derived = derived;
+            this.unit = unit;
+            this.elements = task.getElements();
             for (AsyncMethod m : unit.methods()) {
-                asyncBodies.add(map.toDerived(m.body().getStart().getStartIndex()));
+                if (m.isLambda()) {
+                    asyncLambdas.put(map.toDerived(m.parameters().getStart().getStartIndex()), m);
+                } else {
+                    asyncBodies.add(map.toDerived(m.body().getStart().getStartIndex()));
+                }
             }
         }
 
@@ -243,7 +367,7 @@ public final class JavacAttribution {
             inAsync.push(false);
             scan(cu, null);
             return new SemanticModel(awaitTypes, declarations, references, expressionTypes, typeNames,
-                    iterableElementTypes, constantNames);
+                    iterableElementTypes, constantNames, lambdaResults);
         }
 
         private boolean active() {
@@ -264,6 +388,76 @@ public final class JavacAttribution {
             } finally {
                 inAsync.pop();
             }
+        }
+
+        @Override
+        public Void visitLambdaExpression(LambdaExpressionTree lambda, Void unused) {
+            AsyncMethod async = asyncLambdas.get((int) positions.getStartPosition(cu, lambda));
+            if (async != null && !active()) {
+                scope = trees.getScope(new TreePath(getCurrentPath(), lambda.getBody()));
+                accessible.clear();
+            }
+            if (async != null) {
+                recordLambdaResult(async, new TreePath(getCurrentPath(), lambda));
+            }
+            inAsync.push(active() || async != null);
+            try {
+                return super.visitLambdaExpression(lambda, unused);
+            } finally {
+                inAsync.pop();
+            }
+        }
+
+        /** The {@code T} of the {@code CompletableFuture<T>} that the functional interface of the lambda returns. */
+        private void recordLambdaResult(AsyncMethod lambda, TreePath path) {
+            Token at = lambda.name();
+            TypeMirror target = trees.getTypeMirror(path);
+            TypeMirror returned = target instanceof DeclaredType d ? descriptorReturn(d) : null;
+            if (!(returned instanceof DeclaredType future) || !(future.asElement() instanceof TypeElement te)
+                    || !te.getQualifiedName().contentEquals("java.util.concurrent.CompletableFuture")
+                    || future.getTypeArguments().size() != 1) {
+                targetErrors.add(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET, unit.parsed().source().name(),
+                        at.getLine(), at.getCharPositionInLine() + 1, TARGET_MESSAGE + ", found '"
+                                + (returned != null ? returned : target) + "' as the result"));
+                return;
+            }
+            TypeMirror argument = future.getTypeArguments().get(0);
+            if (argument.getKind() == TypeKind.WILDCARD) {
+                targetErrors.add(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET, unit.parsed().source().name(),
+                        at.getLine(), at.getCharPositionInLine() + 1, TARGET_MESSAGE
+                                + " with a type argument that is not a wildcard, found '" + returned + "'"));
+                return;
+            }
+            boolean isVoid = argument instanceof DeclaredType v && v.asElement() instanceof TypeElement ve
+                    && ve.getQualifiedName().contentEquals("java.lang.Void");
+            lambdaResults.put(at.getStartIndex(), new SemanticModel.LambdaResult(print(argument), isVoid));
+        }
+
+        /** The return type of the single abstract method of a functional interface type, as a member of it. */
+        private TypeMirror descriptorReturn(DeclaredType type) {
+            if (!(type.asElement() instanceof TypeElement te)) {
+                return null;
+            }
+            List<ExecutableElement> abstractMethods = new ArrayList<>();
+            for (Element member : elements.getAllMembers(te)) {
+                if (member instanceof ExecutableElement m && m.getKind() == ElementKind.METHOD
+                        && m.getModifiers().contains(Modifier.ABSTRACT) && !isObjectMethod(m)) {
+                    abstractMethods.add(m);
+                }
+            }
+            abstractMethods.removeIf(a -> abstractMethods.stream()
+                    .anyMatch(b -> b != a && elements.overrides(b, a, te)));
+            if (abstractMethods.size() != 1) {
+                return null;
+            }
+            return ((ExecutableType) types.asMemberOf(type, abstractMethods.get(0))).getReturnType();
+        }
+
+        private static boolean isObjectMethod(ExecutableElement m) {
+            String name = m.getSimpleName().toString();
+            int parameters = m.getParameters().size();
+            return name.equals("equals") && parameters == 1 || name.equals("hashCode") && parameters == 0
+                    || name.equals("toString") && parameters == 0;
         }
 
         /** The desugarer wraps an async body as {@code { try BODY ... }} or {@code { try { if (true) BODY } ... }}. */

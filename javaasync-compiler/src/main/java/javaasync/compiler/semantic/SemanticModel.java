@@ -23,6 +23,10 @@ public final class SemanticModel {
                            boolean constant) {
     }
 
+    /** The {@code T} of the {@code CompletableFuture<T>} an async lambda returns, and whether it is {@code Void}. */
+    public record LambdaResult(Optional<String> type, boolean isVoid) {
+    }
+
     private final Map<Integer, Optional<String>> awaitTypes;
     private final Map<Integer, Variable> declarations;
     private final Map<Integer, Variable> references;
@@ -30,10 +34,12 @@ public final class SemanticModel {
     private final Set<Long> typeNames;
     private final Map<Long, Optional<String>> iterableElementTypes;
     private final Set<Long> constantNames;
+    private final Map<Integer, LambdaResult> lambdaResults;
 
     SemanticModel(Map<Integer, Optional<String>> awaitTypes, Map<Integer, Variable> declarations,
                   Map<Integer, Variable> references, Map<Long, Optional<String>> expressionTypes, Set<Long> typeNames,
-                  Map<Long, Optional<String>> iterableElementTypes, Set<Long> constantNames) {
+                  Map<Long, Optional<String>> iterableElementTypes, Set<Long> constantNames,
+                  Map<Integer, LambdaResult> lambdaResults) {
         this.awaitTypes = awaitTypes;
         this.declarations = declarations;
         this.references = references;
@@ -41,6 +47,7 @@ public final class SemanticModel {
         this.typeNames = typeNames;
         this.iterableElementTypes = iterableElementTypes;
         this.constantNames = constantNames;
+        this.lambdaResults = lambdaResults;
     }
 
     static long range(int start, int end) {
@@ -58,6 +65,15 @@ public final class SemanticModel {
             throw new IllegalStateException("No type for await at line " + awaitToken.getLine());
         }
         return type;
+    }
+
+    /** The result type of the async lambda whose {@code async} token is given. */
+    public LambdaResult lambdaResult(Token async) {
+        LambdaResult result = lambdaResults.get(async.getStartIndex());
+        if (result == null) {
+            throw new IllegalStateException("No result type for the async lambda at line " + async.getLine());
+        }
+        return result;
     }
 
     /** The variable declared by a name token, or null. */

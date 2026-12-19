@@ -3,6 +3,7 @@ package javaasync.compiler.semantic;
 import java.util.List;
 import java.util.Set;
 import javaasync.compiler.analysis.AsyncMethod;
+import javaasync.compiler.analysis.AsyncValidator;
 import javaasync.compiler.parse.ParsedUnit;
 import javaasync.grammar.JavaAsyncParser;
 import javaasync.grammar.JavaAsyncParserBase;
@@ -46,6 +47,14 @@ final class Desugarer {
                 public static <T> java.util.concurrent.CompletableFuture<T> result(T value) {
                     throw new UnsupportedOperationException();
                 }
+
+                public static java.util.concurrent.CompletableFuture<Void> done() {
+                    throw new UnsupportedOperationException();
+                }
+
+                public static <T> java.util.concurrent.CompletableFuture<T> probe() {
+                    throw new UnsupportedOperationException();
+                }
             }
             """;
 
@@ -75,28 +84,49 @@ final class Desugarer {
      */
     static OffsetMap desugar(ParsedUnit unit, List<AsyncMethod> methods, Set<AsyncMethod> blanked,
                              List<javaasync.compiler.ide.Range> stubs) {
+        return desugar(unit, methods, blanked, stubs, false);
+    }
+
+    /**
+     * Like {@link #desugar(ParsedUnit, List, Set, List)}; with {@code probe}, the body of each async lambda is
+     * replaced by a return of {@code Await.probe()}, which compiles for any target that returns a
+     * {@code CompletableFuture} and for no other: it tells a wrong target type from an error in a body.
+     */
+    static OffsetMap desugar(ParsedUnit unit, List<AsyncMethod> methods, Set<AsyncMethod> blanked,
+                             List<javaasync.compiler.ide.Range> stubs, boolean probe) {
         OffsetMap map = new OffsetMap(unit.source().text());
         for (javaasync.compiler.ide.Range stub : stubs) {
             map.replace(stub.start(), stub.end(), "{ throw new java.lang.Error(); }");
         }
         for (AsyncMethod m : methods) {
+            if (insideBlanked(m, methods, blanked) || probe && isInsideLambda(m, methods)) {
+                continue; // its text is replaced with that of the body around it
+            }
             if (blanked.contains(m)) {
                 for (Token t : m.asyncModifiers()) {
                     map.replace(t.getStartIndex(), t.getStopIndex() + 1, "");
                 }
-                Token open = m.body() == null ? null : m.body().getStart();
-                Token close = m.body() == null ? null : m.body().getStop();
-                if (m.body() != null && m.body().block() != null && open != null && close != null
-                        && close.getStopIndex() >= open.getStartIndex()) {
-                    map.replace(open.getStartIndex(), close.getStopIndex() + 1, "{ throw new java.lang.Error(); }");
+                if (m.hasBody() && m.bodyStop().getStopIndex() >= m.bodyStart().getStartIndex()
+                        && m.declaration().getStop() != null) {
+                    map.replace(m.bodyStart().getStartIndex(), m.bodyStop().getStopIndex() + 1,
+                            "{ throw new java.lang.Error(); }");
                 }
                 continue;
             }
             for (Token t : m.asyncModifiers()) {
                 map.replace(t.getStartIndex(), t.getStopIndex() + 1, "");
             }
-            Token open = m.body().getStart();
-            Token close = m.body().getStop();
+            Token open = m.bodyStart();
+            Token close = m.bodyStop();
+            if (m.isLambda()) {
+                if (probe) {
+                    map.replace(open.getStartIndex(), close.getStopIndex() + 1,
+                            "{ return " + HELPER_CLASS + ".probe(); }");
+                } else {
+                    desugarLambda(map, m, open, close);
+                }
+                continue;
+            }
             if (m.voidResult()) {
                 map.insert(open.getStartIndex(), "{ try { if (true) ");
                 map.insert(close.getStopIndex() + 1, " }" + CATCH_ALL + " return null; }");
@@ -104,29 +134,76 @@ final class Desugarer {
                 map.insert(open.getStartIndex(), "{ try ");
                 map.insert(close.getStopIndex() + 1, CATCH_ALL + " }");
             }
-            // Returns before awaits: 'return await f()' needs "result(" inserted before the await is replaced.
-            for (JavaAsyncParser.StatementContext r : m.returns()) {
-                if (r.expression().isEmpty()) {
-                    map.insert(r.getStop().getStartIndex(), " null");
-                } else {
-                    JavaAsyncParser.ExpressionContext value = r.expression(0);
-                    map.insert(value.getStart().getStartIndex(), HELPER_CLASS + ".result(");
-                    map.insert(value.getStop().getStopIndex() + 1, ")");
-                }
-            }
-            for (JavaAsyncParser.AwaitExpressionContext a : m.awaits()) {
-                Token await = a.AWAIT().getSymbol();
-                map.replace(await.getStartIndex(), await.getStopIndex() + 1, HELPER_CLASS + ".await(");
-                var on = JavaAsyncParserBase.onClauseOf(a);
-                if (on == null) {
-                    map.insert(a.expression().getStop().getStopIndex() + 1, ")");
-                } else {
-                    Token onToken = on.ON().getSymbol();
-                    map.replace(onToken.getStartIndex(), onToken.getStopIndex() + 1, ",");
-                    map.insert(on.expression(1).getStop().getStopIndex() + 1, ")");
-                }
-            }
+            returnsAndAwaits(map, m, " null");
         }
         return map;
+    }
+
+    /**
+     * The body of an async lambda. Whether the result is {@code Void} is not known before javac attributes the
+     * lambda, so a body that returns no value ends with {@code return Await.done()}, a {@code
+     * CompletableFuture<Void>}: javac then rejects it where the target's result is not a {@code Void} future.
+     */
+    private static void desugarLambda(OffsetMap map, AsyncMethod m, Token open, Token close) {
+        String end;
+        if (m.expressionBody() != null) {
+            map.insert(open.getStartIndex(), "{ try { return " + HELPER_CLASS + ".result(");
+            end = "); }" + CATCH_ALL + " }";
+        } else if (m.voidResult()) {
+            map.insert(open.getStartIndex(), "{ try { if (true) ");
+            end = " }" + CATCH_ALL + " return " + HELPER_CLASS + ".done(); }";
+        } else {
+            map.insert(open.getStartIndex(), "{ try ");
+            end = CATCH_ALL + " }";
+        }
+        returnsAndAwaits(map, m, " " + HELPER_CLASS + ".done()");
+        // After the awaits: an await that ends the expression body closes its call at the same offset.
+        map.insert(close.getStopIndex() + 1, end);
+    }
+
+    private static void returnsAndAwaits(OffsetMap map, AsyncMethod m, String emptyReturn) {
+        // Returns before awaits: 'return await f()' needs "result(" inserted before the await is replaced.
+        for (JavaAsyncParser.StatementContext r : m.returns()) {
+            if (r.expression().isEmpty()) {
+                map.insert(r.getStop().getStartIndex(), emptyReturn);
+            } else {
+                JavaAsyncParser.ExpressionContext value = r.expression(0);
+                map.insert(value.getStart().getStartIndex(), HELPER_CLASS + ".result(");
+                map.insert(value.getStop().getStopIndex() + 1, ")");
+            }
+        }
+        for (JavaAsyncParser.AwaitExpressionContext a : m.awaits()) {
+            Token await = a.AWAIT().getSymbol();
+            map.replace(await.getStartIndex(), await.getStopIndex() + 1, HELPER_CLASS + ".await(");
+            var on = JavaAsyncParserBase.onClauseOf(a);
+            if (on == null) {
+                map.insert(a.expression().getStop().getStopIndex() + 1, ")");
+            } else {
+                Token onToken = on.ON().getSymbol();
+                map.replace(onToken.getStartIndex(), onToken.getStopIndex() + 1, ",");
+                map.insert(on.expression(1).getStop().getStopIndex() + 1, ")");
+            }
+        }
+    }
+
+    /** Whether {@code m} is inside the body of an async body of {@code all} that is blanked. */
+    private static boolean insideBlanked(AsyncMethod m, List<AsyncMethod> all, Set<AsyncMethod> blanked) {
+        for (AsyncMethod b = AsyncValidator.enclosingBody(m, all); b != null;
+             b = AsyncValidator.enclosingBody(b, all)) {
+            if (blanked.contains(b)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isInsideLambda(AsyncMethod m, List<AsyncMethod> all) {
+        for (AsyncMethod b = AsyncValidator.enclosingBody(m, all); b != null;
+             b = AsyncValidator.enclosingBody(b, all)) {
+            if (b.isLambda()) {
+                return true;
+            }
+        }
+        return false;
     }
 }

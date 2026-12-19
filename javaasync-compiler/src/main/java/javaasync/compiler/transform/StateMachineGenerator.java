@@ -14,6 +14,7 @@ import java.util.regex.Pattern;
 import javaasync.compiler.Diagnostic;
 import javaasync.compiler.DiagnosticCode;
 import javaasync.compiler.analysis.AsyncMethod;
+import javaasync.compiler.analysis.AsyncValidator;
 import javaasync.compiler.parse.ParsedUnit;
 import javaasync.compiler.semantic.SemanticModel;
 import javaasync.compiler.semantic.SemanticModel.Variable;
@@ -58,6 +59,10 @@ public final class StateMachineGenerator {
     private static final String RETVAL = "$frame.$retval";
     /** Marks a line of a text block, to be emitted unchanged: a noncharacter, not expected at a line start. */
     private static final String VERBATIM_LINE = "\uFFFF";
+    /** Around the source line that a line of the text of a nested lambda comes from; not expected in source. */
+    private static final char LINE_OPEN = '\uFFFE';
+    private static final char LINE_CLOSE = '\uFFFD';
+    private static final Pattern LINE_MARK = Pattern.compile("\uFFFE(\\d+)\uFFFD");
     private static final Set<String> ASSIGNMENT_OPERATORS =
             Set.of("=", "+=", "-=", "*=", "/=", "&=", "|=", "^=", ">>=", ">>>=", "<<=", "%=");
     private static final Map<String, String> UNBOXED = Map.of(
@@ -113,6 +118,17 @@ public final class StateMachineGenerator {
     private final ParsedUnit unit;
     private final AsyncMethod method;
     private final SemanticModel model;
+    /** The generator of the async body that contains this async lambda, or null. */
+    private final StateMachineGenerator parent;
+    /** Every async body of the file, to find the lambdas inside this one. */
+    private final List<AsyncMethod> allBodies;
+    /** Numbers the lambdas generated inside other bodies, shared by the generators of one top-level body. */
+    private final int[] lambdaCounter;
+    /** Appended to the names of the generated code of a lambda inside another body, so that they do not collide. */
+    private final String suffix;
+    private final String resultType;
+    private final boolean voidResult;
+    private Map<Integer, String> activeSnapshotNames = new HashMap<>();
     private final CommonTokenStream tokens;
     private final String nl;
     private final String stateIndent;
@@ -161,13 +177,50 @@ public final class StateMachineGenerator {
     private int sourceLine = -1;
     private int sourceEndLine = -1;
 
-    private StateMachineGenerator(ParsedUnit unit, AsyncMethod method, SemanticModel model) {
+    private StateMachineGenerator(ParsedUnit unit, AsyncMethod method, SemanticModel model,
+                                  StateMachineGenerator parent, List<AsyncMethod> allBodies, int[] lambdaCounter) {
         this.unit = unit;
         this.method = method;
         this.model = model;
+        this.parent = parent;
+        this.allBodies = allBodies;
+        this.lambdaCounter = lambdaCounter;
+        this.suffix = parent == null ? "" : "$" + (++lambdaCounter[0]);
         this.tokens = unit.tokens();
         this.nl = unit.source().text().contains("\r\n") ? "\r\n" : "\n";
-        this.stateIndent = indentationOf(method.declaration().getStart()) + INDENT.repeat(6);
+        if (method.isLambda()) {
+            SemanticModel.LambdaResult result = model.lambdaResult(method.name());
+            this.resultType = result.type().orElse("java.lang.Object");
+            // A body that returns values completes with them, also with a Void result: they are evaluated.
+            this.voidResult = result.isVoid() && method.expressionBody() == null
+                    && method.returns().stream().allMatch(r -> r.expression().isEmpty());
+            if (result.type().isEmpty()) {
+                notDenotable(method.name(), "the result type of this async lambda");
+            }
+        } else {
+            this.resultType = method.resultType();
+            this.voidResult = method.voidResult();
+        }
+        this.stateIndent = baseIndentation() + INDENT.repeat(6);
+    }
+
+    /** The indentation of the line of a method declaration; of the line a lambda starts on. */
+    private String baseIndentation() {
+        return method.isLambda() ? lineIndentation(method.declaration().getStart())
+                : indentationOf(method.declaration().getStart());
+    }
+
+    private String lineIndentation(Token t) {
+        String text = unit.source().text();
+        int lineStart = t.getStartIndex();
+        while (lineStart > 0 && text.charAt(lineStart - 1) != '\n' && text.charAt(lineStart - 1) != '\r') {
+            lineStart--;
+        }
+        int end = lineStart;
+        while (end < text.length() && (text.charAt(end) == ' ' || text.charAt(end) == '\t')) {
+            end++;
+        }
+        return text.substring(lineStart, end);
     }
 
     /** Records the edits for {@code method} in the default program of {@code rewriter}; returns any errors. */
@@ -182,7 +235,18 @@ public final class StateMachineGenerator {
      */
     public static List<Diagnostic> transform(ParsedUnit unit, AsyncMethod method, SemanticModel model,
                                              TokenStreamRewriter rewriter, SourceMapRecorder recorder) {
-        StateMachineGenerator g = new StateMachineGenerator(unit, method, model);
+        return transform(unit, method, model, rewriter, recorder, List.of(method));
+    }
+
+    /**
+     * Like {@link #transform(ParsedUnit, AsyncMethod, SemanticModel, TokenStreamRewriter, SourceMapRecorder)};
+     * {@code allBodies} are all the async bodies of the file, so that the async lambdas inside {@code method} are
+     * generated with it.
+     */
+    public static List<Diagnostic> transform(ParsedUnit unit, AsyncMethod method, SemanticModel model,
+                                             TokenStreamRewriter rewriter, SourceMapRecorder recorder,
+                                             List<AsyncMethod> allBodies) {
+        StateMachineGenerator g = new StateMachineGenerator(unit, method, model, null, allBodies, new int[1]);
         Body body = g.generate();
         if (g.diagnostics.isEmpty()) {
             for (Token async : method.asyncModifiers()) {
@@ -216,11 +280,16 @@ public final class StateMachineGenerator {
         registerJumpRewrites();
         registerYieldRewrites();
         registerBindingHoists();
+        registerNestedLambdas();
 
         begin(label());
-        blockStatements(method.statements());
+        if (method.expressionBody() != null) {
+            expressionBody(method.expressionBody());
+        } else {
+            blockStatements(method.statements());
+        }
         if (!terminated) {
-            if (method.voidResult()) {
+            if (voidResult) {
                 gen("$result.complete(null);\nreturn;");
             } else {
                 gen("throw new java.lang.IllegalStateException(\"Missing return\");");
@@ -230,11 +299,112 @@ public final class StateMachineGenerator {
         if (returnLabel >= 0) {
             region = new Region(-1);
             begin(returnLabel);
-            gen("$result.complete(" + (method.voidResult() ? "null" : RETVAL) + ");\nreturn;");
+            gen("$result.complete(" + (voidResult ? "null" : RETVAL) + ");\nreturn;");
             terminated = true;
         }
         checkUnhoistedBindings();
         return assemble(parameterNames);
+    }
+
+    /** The expression body of a lambda is the value it returns. */
+    private void expressionBody(ExpressionContext e) {
+        from = indentationOf(e.getStart());
+        sourceLine = e.getStart().getLine();
+        sourceEndLine = e.getStop().getLine();
+        returnStatement(expr(e));
+    }
+
+    /**
+     * An async lambda inside this body is generated as an expression of its own, where it appears in the text.
+     * It reads the variables of this body that it captures through the copies that this body makes.
+     */
+    private void registerNestedLambdas() {
+        for (AsyncMethod nested : allBodies) {
+            if (nested.isLambda() && AsyncValidator.enclosingBody(nested, allBodies) == method) {
+                addReplacement(nested.declaration(), true, () -> lambdaText(nested));
+            }
+        }
+    }
+
+    private String lambdaText(AsyncMethod lambda) {
+        StateMachineGenerator g = new StateMachineGenerator(unit, lambda, model, this, allBodies, lambdaCounter);
+        Body body = g.generate();
+        for (Diagnostic d : g.diagnostics) {
+            if (!diagnostics.contains(d)) {
+                diagnostics.add(d);
+            }
+        }
+        String header = plainText(lambda.parameters().getStart().getTokenIndex(),
+                lambda.body().getStart().getTokenIndex() - 1);
+        return header + withSourceLines(renameSynthetic(body.text(), g.suffix), body.sourceLines());
+    }
+
+    /** Marks the end of each line of generated text with its source line, for the lines of {@link #emit}. */
+    private static String withSourceLines(String text, List<Integer> sourceLines) {
+        String[] lines = text.split("\n", -1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            boolean cr = line.endsWith("\r");
+            sb.append(cr ? line.substring(0, line.length() - 1) : line);
+            if (i < sourceLines.size()) {
+                sb.append(LINE_OPEN).append(sourceLines.get(i)).append(LINE_CLOSE);
+            }
+            sb.append(cr ? "\r" : "");
+            if (i < lines.length - 1) {
+                sb.append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * The names of the generated code of a lambda inside another body get a suffix: they start with a '$' and have
+     * no other, which those of lambdas nested in it do. Literals and comments are left alone.
+     */
+    private static String renameSynthetic(String text, String suffix) {
+        StringBuilder sb = new StringBuilder(text.length() + 64);
+        int n = text.length();
+        for (int i = 0; i < n; ) {
+            char c = text.charAt(i);
+            int end;
+            if (text.startsWith("//", i)) {
+                end = text.indexOf('\n', i);
+                end = end < 0 ? n : end;
+            } else if (text.startsWith("/*", i)) {
+                end = text.indexOf("*/", i + 2);
+                end = end < 0 ? n : end + 2;
+            } else if (text.startsWith("\"\"\"", i)) {
+                end = i + 3;
+                while (end < n && !text.startsWith("\"\"\"", end)) {
+                    end += text.charAt(end) == '\\' ? 2 : 1;
+                }
+                end = Math.min(end + 3, n);
+            } else if (c == '"' || c == '\'') {
+                end = i + 1;
+                while (end < n && text.charAt(end) != c) {
+                    end += text.charAt(end) == '\\' ? 2 : 1;
+                }
+                end = Math.min(end + 1, n);
+            } else if (Character.isJavaIdentifierStart(c)) {
+                end = i + 1;
+                while (end < n && Character.isJavaIdentifierPart(text.charAt(end))) {
+                    end++;
+                }
+                String word = text.substring(i, end);
+                sb.append(word);
+                if (c == '$' && word.indexOf('$', 1) < 0) {
+                    sb.append(suffix);
+                }
+                i = end;
+                continue;
+            } else {
+                end = i + 1;
+            }
+            sb.append(text, i, end);
+            i = end;
+        }
+        return sb.toString();
     }
 
     /** The text of a replaced method body, and the source line of each of its lines. */
@@ -277,7 +447,7 @@ public final class StateMachineGenerator {
     }
 
     private Body assemble(List<String> parameterNames) {
-        String base = indentationOf(method.declaration().getStart());
+        String base = baseIndentation();
         String i1 = base + INDENT;
         String i2 = i1 + INDENT;
         String i3 = i2 + INDENT;
@@ -285,8 +455,9 @@ public final class StateMachineGenerator {
         String i5 = i4 + INDENT;
         BodyLines b = new BodyLines();
         b.line("{");
-        b.line(i1 + "// JavaAsync: state machine for async method '" + method.name().getText()
-                + "'. Variables used across 'await' are fields of $Frame.");
+        b.line(i1 + "// JavaAsync: state machine for "
+                + (method.isLambda() ? "an async lambda" : "async method '" + method.name().getText() + "'")
+                + ". Variables used across 'await' are fields of $Frame.");
         for (int i = 0; i < constantDeclarations.size(); i++) {
             String c = constantDeclarations.get(i);
             b.line(i1 + c.replace(VERBATIM_LINE, ""), constantLines.get(i));
@@ -298,8 +469,8 @@ public final class StateMachineGenerator {
         if (usesHandlers) {
             b.line(i2 + "java.lang.Throwable $exception;");
         }
-        if (returnLabel >= 0 && !method.voidResult()) {
-            b.line(i2 + method.resultType() + " $retval;");
+        if (returnLabel >= 0 && !voidResult) {
+            b.line(i2 + resultType + " $retval;");
         }
         for (int i = 0; i < fields.size(); i++) {
             b.line(i2 + fields.get(i), fieldLines.get(i));
@@ -309,7 +480,7 @@ public final class StateMachineGenerator {
         for (String p : parameterNames) {
             b.line(i1 + "$frame." + p + " = " + p + ';');
         }
-        b.line(i1 + "final java.util.concurrent.CompletableFuture<" + method.resultType()
+        b.line(i1 + "final java.util.concurrent.CompletableFuture<" + resultType
                 + "> $result = new java.util.concurrent.CompletableFuture<>();");
         b.line(i1 + "$frame.$step = () -> {");
         b.line(i2 + "$machine:");
@@ -332,7 +503,7 @@ public final class StateMachineGenerator {
             for (int i = 0; i < s.sourceLines.size(); i++) {
                 b.sources.add(s.sourceLines.get(i));
             }
-            b.text.append(s.code);
+            b.text.append(parent != null ? s.code : s.code.toString().replace(VERBATIM_LINE, ""));
             b.line(i5 + "}", s.sourceLines.isEmpty() ? headLine : s.sourceLines.get(s.sourceLines.size() - 1));
         }
         b.line(i5 + "default:");
@@ -609,7 +780,7 @@ public final class StateMachineGenerator {
      * the state that completes the result.
      */
     private String returnCode(String value, String separator) {
-        String v = value == null || method.voidResult() ? "null" : value;
+        String v = value == null || voidResult ? "null" : value;
         List<FinallyScope> crossed = new ArrayList<>();
         for (int i = scopes.size() - 1; i >= 0; i--) {
             if (scopes.get(i) instanceof FinallyScope f) {
@@ -622,7 +793,7 @@ public final class StateMachineGenerator {
         if (returnLabel < 0) {
             returnLabel = label();
         }
-        return (method.voidResult() ? "" : RETVAL + " = " + v + ";" + separator)
+        return (voidResult ? "" : RETVAL + " = " + v + ";" + separator)
                 + routedJump(crossed, returnLabel);
     }
 
@@ -1174,7 +1345,7 @@ public final class StateMachineGenerator {
 
     /** {@code yield} in copied code: sets the value of the lowered switch expression and leaves it. */
     private void registerYieldRewrites() {
-        forEachStatement(method.body(), s -> {
+        forEachStatementIn(method.body(), s -> {
             ParserRuleContext target = s.YIELD() == null ? null : yieldTarget(s);
             if (target != null && containsAwait(target)) {
                 addReplacement(s, false, () -> {
@@ -1808,12 +1979,37 @@ public final class StateMachineGenerator {
 
     private List<String> hoistParameters() {
         List<String> names = new ArrayList<>();
+        if (method.parameters() instanceof JavaAsyncParser.LambdaParametersContext lambdaParameters) {
+            for (Token name : lambdaParameterNames(lambdaParameters)) {
+                names.add(hoist(name, null).substring("$frame.".length()));
+            }
+            return names;
+        }
         List<JavaAsyncParser.FormalParameterContext> parameters = new ArrayList<>();
         collectParameters(method.parameters(), parameters);
         for (JavaAsyncParser.FormalParameterContext p : parameters) {
             String type = plainText(p.typeType()) + (p.ELLIPSIS() != null ? "[]" : "") + dims(p.variableDeclaratorId());
             String field = hoist(p.variableDeclaratorId().identifier().getStart(), type);
             names.add(field.substring("$frame.".length()));
+        }
+        return names;
+    }
+
+    /** The names of the parameters of a lambda, with or without types; their types come from javac. */
+    private static List<Token> lambdaParameterNames(JavaAsyncParser.LambdaParametersContext p) {
+        List<Token> names = new ArrayList<>();
+        if (p.formalParameterList() != null) {
+            for (JavaAsyncParser.FormalParameterContext f : p.formalParameterList().formalParameter()) {
+                names.add(f.variableDeclaratorId().identifier().getStart());
+            }
+        } else if (p.lambdaLVTIList() != null) {
+            for (JavaAsyncParser.LambdaLVTIParameterContext f : p.lambdaLVTIList().lambdaLVTIParameter()) {
+                names.add(f.identifier().getStart());
+            }
+        } else {
+            for (JavaAsyncParser.IdentifierContext id : p.identifier()) {
+                names.add(id.getStart());
+            }
         }
         return names;
     }
@@ -1928,15 +2124,15 @@ public final class StateMachineGenerator {
                     return "{ " + returnCode(v, " ") + " }";
                 }
                 // The value is computed now; the result is completed after the cleanup code ran.
-                if (v == null || method.voidResult()) {
+                if (v == null || voidResult) {
                     return copiedJump(r, returnCode(null, " "));
                 }
                 String slot = "$return" + copy.id + "_" + (copy.jumps.size() + 1);
-                copy.slots.add(method.resultType() + " " + slot + " = null;");
+                copy.slots.add(resultType + " " + slot + " = null;");
                 return "{ " + slot + " = " + v + "; " + copiedJump(r, returnCode(slot, " ")) + " }";
             });
         }
-        forEachStatement(method.body(), s -> {
+        forEachStatementIn(method.body(), s -> {
             if (s.BREAK() != null || s.CONTINUE() != null) {
                 addReplacement(s, false, () -> {
                     String code = jumpTo(resolveTarget(s), s.BREAK() != null);
@@ -2040,6 +2236,17 @@ public final class StateMachineGenerator {
 
     private void renderTokens(int start, int stop, int id, Map<Integer, String> snapshotNames, StringBuilder sb,
                               RenderRoot root) {
+        Map<Integer, String> savedNames = activeSnapshotNames;
+        activeSnapshotNames = snapshotNames;
+        try {
+            renderTokenRange(start, stop, id, snapshotNames, sb, root);
+        } finally {
+            activeSnapshotNames = savedNames;
+        }
+    }
+
+    private void renderTokenRange(int start, int stop, int id, Map<Integer, String> snapshotNames, StringBuilder sb,
+                                  RenderRoot root) {
         for (int i = start; i <= stop; ) {
             if (root != null) {
                 root.starts.put(i, sb.length());
@@ -2183,6 +2390,10 @@ public final class StateMachineGenerator {
 
     private String variableText(Token t, Map<Integer, String> snapshotNames) {
         Variable v = t.getChannel() == Token.DEFAULT_CHANNEL ? model.reference(t) : null;
+        if (parent != null && v != null && !declaredHere(v)) {
+            // A variable of the body around this lambda: read as that body reads it where it captures it.
+            return parent.variableText(t, parent.activeSnapshotNames);
+        }
         String constant = v == null ? null : constants.get(v.id());
         if (constant != null) {
             return constant;
@@ -2222,6 +2433,12 @@ public final class StateMachineGenerator {
         });
     }
 
+    /** Whether the variable is declared in this lambda, parameters included. */
+    private boolean declaredHere(Variable v) {
+        return v.declarationOffset() >= method.declaration().getStart().getStartIndex()
+                && v.declarationOffset() <= method.declaration().getStop().getStopIndex();
+    }
+
     /** Whether the node is inside a lambda or class body nested in the async method body. */
     private boolean isCaptured(ParseTree node) {
         for (ParseTree c = node.getParent(); c != null && c != method.body(); c = c.getParent()) {
@@ -2251,6 +2468,13 @@ public final class StateMachineGenerator {
         }
         for (int i = 0; i < tree.getChildCount(); i++) {
             collectTerminals(tree.getChild(i));
+        }
+    }
+
+    /** Statements of the body, excluding those of lambdas and class bodies inside it. */
+    private static void forEachStatementIn(ParseTree body, java.util.function.Consumer<StatementContext> action) {
+        for (int i = 0; i < body.getChildCount(); i++) {
+            forEachStatement(body.getChild(i), action);
         }
     }
 
@@ -2360,14 +2584,21 @@ public final class StateMachineGenerator {
         String[] lines = text.split("\r?\n", -1);
         for (int i = 0; i < lines.length; i++) {
             String l = lines[i];
+            int mapped = mappedLine(source ? i : 0);
+            java.util.regex.Matcher mark = LINE_MARK.matcher(l);
+            if (mark.find()) {
+                mapped = Integer.parseInt(mark.group(1)); // a line of a nested lambda: it knows its source line
+                l = mark.replaceAll("");
+            }
             if (l.startsWith(VERBATIM_LINE)) {
-                current.addLine(l.substring(VERBATIM_LINE.length()), nl, mappedLine(source ? i : 0));
+                // A nested lambda keeps the marker, for the body that contains it.
+                current.addLine(parent != null ? l : l.substring(VERBATIM_LINE.length()), nl, mapped);
                 continue;
             }
             if (i > 0 && source) {
                 l = l.startsWith(from) ? l.substring(from.length()) : l.stripLeading();
             }
-            current.addLine(l.isBlank() ? "" : stateIndent + l, nl, mappedLine(source ? i : 0));
+            current.addLine(l.isBlank() ? "" : stateIndent + l, nl, mapped);
         }
     }
 

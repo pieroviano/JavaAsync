@@ -393,7 +393,7 @@ public final class EditorSession {
     /** True inside a body that the view replaces by a stub: nothing there describes what the user wrote. */
     private static boolean inStub(View v, int offset) {
         for (AsyncMethod m : v.unit.methods()) {
-            if (v.unit.blanked().contains(m) && m.body() != null && m.body().block() != null
+            if (v.unit.blanked().contains(m) && m.hasBody()
                     && offset >= m.body().getStart().getStartIndex() && offset <= m.body().getStop().getStopIndex()) {
                 return true;
             }
@@ -1201,7 +1201,7 @@ public final class EditorSession {
 
     private static boolean inAsyncBody(View v, int offset) {
         for (AsyncMethod m : v.unit.methods()) {
-            if (m.body() != null && m.body().block() != null && m.body().getStart() != null
+            if (m.hasBody() && m.body().getStart() != null
                     && m.body().getStop() != null && offset >= m.body().getStart().getStartIndex()
                     && offset <= m.body().getStop().getStopIndex()) {
                 return true;

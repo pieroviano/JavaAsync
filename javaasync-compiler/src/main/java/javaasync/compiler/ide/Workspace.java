@@ -484,7 +484,7 @@ public final class Workspace implements AutoCloseable {
                 int start = m.declaration().getStart().getStartIndex();
                 int stop = m.declaration().getStop() == null ? text.length()
                         : m.declaration().getStop().getStopIndex() + 1;
-                boolean broken = hasParseError(m.declaration()) || m.body().block() == null
+                boolean broken = hasParseError(m.declaration()) || !m.hasBody()
                         || m.body().getStart() == null || m.body().getStop() == null
                         || m.declaration().getStop() == null
                         || errorOffsets.stream().anyMatch(o -> start <= o && o <= stop)
@@ -493,6 +493,15 @@ public final class Workspace implements AutoCloseable {
                 methods.add(m);
                 if (broken) {
                     blanked.add(m);
+                }
+            }
+            for (AsyncMethod m : methods) {
+                // An async lambda in a body that is replaced by a stub is part of that stub.
+                for (AsyncMethod b = AsyncValidator.enclosingBody(m, found); b != null;
+                     b = AsyncValidator.enclosingBody(b, found)) {
+                    if (blanked.contains(b)) {
+                        blanked.add(m);
+                    }
                 }
             }
             return new Prepared(text, unit, diagnostics, methods, blanked, null, bodiesOf(unit, found));
@@ -540,7 +549,7 @@ public final class Workspace implements AutoCloseable {
     private static Set<AsyncMethod> blankedExcept(Prepared p, int focus) {
         Set<AsyncMethod> blanked = new HashSet<>(p.blanked());
         for (AsyncMethod m : p.methods()) {
-            Range body = m.body() == null || m.body().block() == null || m.body().getStart() == null
+            Range body = !m.hasBody() || m.body().getStart() == null
                     || m.body().getStop() == null ? null
                     : new Range(m.body().getStart().getStartIndex(), m.body().getStop().getStopIndex() + 1);
             if (body == null || !(focus >= body.start() && focus <= body.end())) {

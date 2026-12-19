@@ -83,7 +83,11 @@ public final class JavaAsyncCompiler {
             FileState f = files.get(i);
             SemanticModel model = attribution.models().get(i);
             for (AsyncMethod m : f.methods) {
-                f.diagnostics.addAll(StateMachineGenerator.transform(f.unit, m, model, f.rewriter, f.recorder));
+                if (AsyncValidator.enclosingBody(m, f.methods) != null) {
+                    continue; // an async lambda inside another body: generated with the body that contains it
+                }
+                f.diagnostics.addAll(StateMachineGenerator.transform(f.unit, m, model, f.rewriter, f.recorder,
+                        f.methods));
             }
         }
         return results(files, f -> f.methods.isEmpty() ? unchanged(f) : generated(f));

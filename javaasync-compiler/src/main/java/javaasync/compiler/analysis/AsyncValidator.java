@@ -40,19 +40,53 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     }
 
     /** An async method while its returns and awaits are being collected. */
-    private record Draft(ParserRuleContext declaration, List<Token> asyncModifiers, MethodParts parts,
-                         String resultType, boolean voidResult, List<JavaAsyncParser.StatementContext> returns,
+    private record Draft(ParserRuleContext declaration, List<Token> asyncModifiers, Token name,
+                         ParserRuleContext parameters, ParserRuleContext body, String resultType,
+                         boolean voidResult, List<JavaAsyncParser.StatementContext> returns,
                          List<JavaAsyncParser.AwaitExpressionContext> awaits) {
 
         AsyncMethod build() {
-            return new AsyncMethod(declaration, asyncModifiers, parts.name(), parts.parameters(), resultType,
-                    voidResult, parts.body(), returns, awaits);
+            return new AsyncMethod(declaration, asyncModifiers, name, parameters, resultType, effectiveVoid(), body,
+                    returns, awaits);
         }
+
+        /**
+         * A lambda is void-style, and its desugared body ends with {@code return Await.done()}, if it is a block
+         * without a {@code return} that has a value, and does not end with a {@code throw}.
+         */
+        private boolean effectiveVoid() {
+            if (!(declaration instanceof JavaAsyncParser.LambdaExpressionContext)) {
+                return voidResult;
+            }
+            if (!(body instanceof JavaAsyncParser.LambdaBodyContext l) || l.block() == null) {
+                return false;
+            }
+            if (returns.stream().anyMatch(r -> !r.expression().isEmpty())) {
+                return false;
+            }
+            List<JavaAsyncParser.BlockStatementContext> statements = l.block().blockStatement();
+            return statements.isEmpty() || statements.get(statements.size() - 1).statement() == null
+                    || statements.get(statements.size() - 1).statement().THROW() == null;
+        }
+    }
+
+    @Override
+    public void enterLambdaExpression(JavaAsyncParser.LambdaExpressionContext ctx) {
+        if (ctx.ASYNC() == null || ctx.lambdaBody() == null || ctx.lambdaParameters() == null
+                || ctx.lambdaBody().getStart() == null) {
+            return;
+        }
+        Token async = ctx.ASYNC().getSymbol();
+        checkReservedIdentifiers(ctx.lambdaParameters().getStart(), ctx.lambdaBody().getStop());
+        Draft draft = new Draft(ctx, List.of(async), async, ctx.lambdaParameters(), ctx.lambdaBody(), null, false,
+                new ArrayList<>(), new ArrayList<>());
+        methods.add(draft);
+        methodsByBody.put(ctx.lambdaBody(), draft);
     }
 
     private final ParsedUnit unit;
     private final List<Draft> methods = new ArrayList<>();
-    private final Map<MethodBodyContext, Draft> methodsByBody = new IdentityHashMap<>();
+    private final Map<ParserRuleContext, Draft> methodsByBody = new IdentityHashMap<>();
     private final List<Diagnostic> diagnostics = new ArrayList<>();
 
     private AsyncValidator(ParsedUnit unit) {
@@ -120,7 +154,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
                 return; // nothing more to check without a body
             }
         }
-        checkReservedIdentifiers(method);
+        checkReservedIdentifiers(method.parameters().getStart(), method.body().getStop());
         if (method.throwsKeyword() != null) {
             error(DiagnosticCode.ASYNC_THROWS_CLAUSE, method.throwsKeyword().getSymbol(),
                     "an async method reports exceptions through its returned future and cannot declare 'throws'");
@@ -134,19 +168,34 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             return;
         }
         boolean voidResult = VOID_NAMES.contains(textWithout(result, JavaAsyncParser.AnnotationContext.class));
-        Draft draft = new Draft(member, asyncTokens, method, sourceText(result), voidResult, new ArrayList<>(),
-                new ArrayList<>());
+        Draft draft = new Draft(member, asyncTokens, method.name(), method.parameters(), method.body(),
+                sourceText(result), voidResult, new ArrayList<>(), new ArrayList<>());
         methods.add(draft);
         methodsByBody.put(method.body(), draft);
     }
 
-    /** Whether {@code m} is declared inside the body of another async method of {@code all}. */
+    /**
+     * Whether the async method {@code m} is declared inside the body of another async body of {@code all}. An
+     * async lambda in another async body is supported: it is generated with the body that contains it.
+     */
     public static boolean isNestedInAnotherAsyncMethod(AsyncMethod m, List<AsyncMethod> all) {
+        return !m.isLambda() && enclosingBody(m, all) != null;
+    }
+
+    /** The innermost async body of {@code all} that contains {@code m}, or null. */
+    public static AsyncMethod enclosingBody(AsyncMethod m, List<AsyncMethod> all) {
         int start = m.declaration().getStart().getStartIndex();
-        return all.stream().anyMatch(other -> other != m
-                && other.body().getStart() != null && other.body().getStop() != null
-                && other.body().getStart().getStartIndex() < start
-                && start < other.body().getStop().getStopIndex());
+        AsyncMethod innermost = null;
+        for (AsyncMethod other : all) {
+            if (other != m && other.body().getStart() != null && other.body().getStop() != null
+                    && other.body().getStart().getStartIndex() < start
+                    && start < other.body().getStop().getStopIndex()
+                    && (innermost == null
+                            || other.body().getStart().getStartIndex() > innermost.body().getStart().getStartIndex())) {
+                innermost = other;
+            }
+        }
+        return innermost;
     }
 
     /** An error for each async method that is declared inside the body of another one. */
@@ -163,12 +212,12 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     }
 
     /** Names starting with '$' would collide with the state machine's names (and are meant for generated code). */
-    private void checkReservedIdentifiers(MethodParts method) {
-        if (method.parameters().getStart() == null || method.body().getStop() == null) {
+    private void checkReservedIdentifiers(Token first, Token last) {
+        if (first == null || last == null) {
             return;
         }
-        int from = method.parameters().getStart().getTokenIndex();
-        int to = method.body().getStop().getTokenIndex();
+        int from = first.getTokenIndex();
+        int to = last.getTokenIndex();
         for (Token t : unit.tokens().get(from, to)) {
             if (t.getType() == JavaAsyncParser.IDENTIFIER && t.getText().startsWith("$")) {
                 error(DiagnosticCode.RESERVED_IDENTIFIER, t,
@@ -187,14 +236,17 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             return;
         }
         method.returns().add(ctx);
+        if (method.declaration() instanceof JavaAsyncParser.LambdaExpressionContext) {
+            return; // the result type is inferred: javac checks the returns of a lambda
+        }
         boolean hasValue = !ctx.expression().isEmpty();
         if (method.voidResult() && hasValue) {
             error(DiagnosticCode.RETURN_VALUE_IN_VOID_ASYNC, ctx.RETURN().getSymbol(),
-                    "cannot return a value from async method '" + method.parts().name().getText()
+                    "cannot return a value from async method '" + method.name().getText()
                             + "', whose result type is Void");
         } else if (!method.voidResult() && !hasValue) {
             error(DiagnosticCode.RETURN_WITHOUT_VALUE, ctx.RETURN().getSymbol(),
-                    "async method '" + method.parts().name().getText() + "' must return a value of type "
+                    "async method '" + method.name().getText() + "' must return a value of type "
                             + method.resultType());
         }
     }
@@ -204,8 +256,12 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         RuleContext c = ctx.parent;
         for (; c != null && !(c instanceof MethodBodyContext); c = c.parent) {
             if (c instanceof JavaAsyncParser.LambdaBodyContext) {
+                if (methodsByBody.containsKey(c)) {
+                    break; // the body of an async lambda
+                }
                 error(DiagnosticCode.AWAIT_IN_LAMBDA, ctx.AWAIT().getSymbol(),
-                        "'await' cannot be used inside a lambda expression (async lambdas are not supported)");
+                        "'await' cannot be used inside an ordinary lambda expression; declare the lambda 'async',"
+                                + " as in 'async x -> ...'");
                 return;
             }
             if (c instanceof JavaAsyncParser.StatementContext s && s.SYNCHRONIZED() != null) {
@@ -301,10 +357,13 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     }
 
     /** The method body that a statement belongs to directly, or null (lambda, constructor, initializer...). */
-    private static MethodBodyContext enclosingMethodBody(ParserRuleContext ctx) {
+    private ParserRuleContext enclosingMethodBody(ParserRuleContext ctx) {
         for (RuleContext c = ctx.parent; c != null; c = c.parent) {
             if (c instanceof MethodBodyContext body) {
                 return body;
+            }
+            if (c instanceof JavaAsyncParser.LambdaBodyContext lambda && methodsByBody.containsKey(lambda)) {
+                return lambda;
             }
             if (c instanceof JavaAsyncParser.LambdaBodyContext
                     || c instanceof ClassBodyDeclarationContext
