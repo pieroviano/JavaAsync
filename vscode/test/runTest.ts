@@ -1,9 +1,9 @@
 // Starts VS Code with the extension and the Java extension, on a copy of the sample project, and runs test/suite.
-import { runTests } from '@vscode/test-electron';
+import { downloadAndUnzipVSCode, runTests } from '@vscode/test-electron';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { findVSCodeExecutable } from './vscodeLocator';
+import { findVSCodeExecutable, macExecutable } from './vscodeLocator';
 
 const root = path.resolve(__dirname, '..', '..');
 
@@ -51,8 +51,10 @@ async function main(): Promise<void> {
     }),
   );
   try {
+    // Without an installed VS Code, download one into the folder that scripts/install-test-extensions.mjs uses.
+    const executable = findVSCodeExecutable() ?? macExecutable(await downloadAndUnzipVSCode({ cachePath: path.join(root, '.vscode-test') }));
     await runTests({
-      vscodeExecutablePath: findVSCodeExecutable(),
+      vscodeExecutablePath: executable,
       extensionDevelopmentPath: root,
       extensionTestsPath: path.join(__dirname, 'suite', 'index'),
       extensionTestsEnv: { JAVAASYNC_TEST_WORKSPACE: workspace },
