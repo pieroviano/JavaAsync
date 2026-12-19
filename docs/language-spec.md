@@ -37,6 +37,7 @@ public async CompletableFuture<String> getDataAsync() {
   lambda only when `->` follows.
 - `for (await T x : source) statement` consumes an asynchronous stream, a `java.util.concurrent.Flow.Publisher`
   (section 4b). `var` and modifiers such as `final` are allowed: `for (await final var x : source)`.
+- `yield return e;` emits an item in the body of an async method that returns `Flow.Publisher<T>` (section 4c).
 - `await e on x` resumes the method on the executor `x` (section 5). `on` binds
   like the operand of `await`: `await f() on pool + 1` is
   `(await f() on pool) + 1`, and `await a.b() on c.d()` takes the operands
@@ -67,10 +68,10 @@ public async CompletableFuture<String> getDataAsync() {
 | `async(...)` has the word `cancellable` and nothing else (section 7) | JA1014 |
 | `async(cancellable)` is not on a lambda | JA1015 |
 | The method has a body (not `abstract`, `native`, or an interface method without `default`/`static` body) | JA1003 |
-| The return type is `CompletableFuture<T>` or `CompletionStage<T>` (simple or `java.util.concurrent.` qualified name) with a non-wildcard `T`; arrays, raw types, `void` and other types, including subclasses of `CompletableFuture` and other future types, are rejected | JA1004 |
+| The return type is `CompletableFuture<T>` or `CompletionStage<T>` (simple or `java.util.concurrent.` qualified name), or `Flow.Publisher<T>` (section 4c), with a non-wildcard `T`; arrays, raw types, `void` and other types, including subclasses of `CompletableFuture` and other future types, are rejected | JA1004 |
 | No `throws` clause: exceptions are reported through the returned future (section 6) | JA1005 |
 | Not `synchronized`: the lock would be released at the first `await` | JA1006 |
-| With `T` = `Void`, `return;` only; reaching the end completes the future with `null` | JA1007 |
+| With `T` = `Void`, `return;` only; reaching the end completes the future with `null`. In a method that returns `Flow.Publisher<T>`, `return;` only: items are emitted with `yield return` | JA1007 |
 | With any other `T`, every `return` has a value | JA1008 |
 | Identifiers starting with `$` are not used in the parameters or body (they are reserved for the generated state machine) | JA1011 |
 
@@ -201,6 +202,66 @@ The stream type is `java.util.concurrent.Flow.Publisher` (Java 9), so no runtime
 - **With `async(cancellable)`** (section 7), the state that resumes after a signal throws `CancellationException`
   when the method's future was cancelled, and leaving the loop that way cancels the subscription.
 
+## 4c. Producing asynchronous streams
+
+```java
+public async Flow.Publisher<String> values(Iterable<String> keys) {
+    try {
+        for (String key : keys) {
+            yield return await fetch.apply(key);
+        }
+    } finally {
+        log.append("closed\n");
+    }
+}
+```
+
+[`StreamProducers.jasync`](../examples/features/StreamProducers.jasync)
+
+An async method whose return type is `Flow.Publisher<T>` produces an asynchronous stream. The type is written
+`Flow.Publisher<T>` or `java.util.concurrent.Flow.Publisher<T>`; the simple name `Publisher<T>` is accepted
+when the file imports `java.util.concurrent.Flow.Publisher` or `java.util.concurrent.Flow.*`. `T` is not a
+wildcard (JA1004). No runtime library is needed.
+
+- **Syntax.** `yield return e;` emits an item, `return;` ends the stream, and so does the end of the body. `await`
+  is allowed, also in `e`. `return e;` is an error (JA1007), and so is `async(cancellable)` (JA1018: the
+  subscription's `cancel()` is the way to stop a stream). `yield return` anywhere else, including a lambda or
+  a class inside a stream method, is JA1017. The rules of section 3 apply (no `throws`, not `synchronized`,
+  no `$` names). `return` cannot start an expression, so `yield return` is never the `yield` of a switch
+  expression: `yield 1;` stays that, and a `yield return` inside a switch expression is the stream statement
+  and is rejected by `javac` like any `return` that leaves a switch expression (JA0002).
+- **Typing.** `e` must be assignable to `T` (JA0002 otherwise). The desugared view of `yield return e;` is
+  `javaasync$.Await.<T>emit(e);`.
+- **Cold.** Calling the method creates the publisher and runs nothing. Each `subscribe` runs the body, from
+  its start, with the parameters as they were passed, for that subscriber only. Subscribing the same
+  subscriber object twice gives two runs (rule 2.12 binds the subscriber, not the publisher). `subscribe(null)`
+  throws `NullPointerException`.
+- **Semantics** (Reactive Streams, as the JDK's `Flow` documents it):
+
+| When | What happens |
+|---|---|
+| `subscribe(s)` | `s.onSubscribe(subscription)` is called, on the calling thread. The body does not start yet. |
+| The first `request(n)` with `n > 0` | The body starts, on the thread that called `request`. |
+| The body reaches `yield return e` | If the demand is above zero, `onNext(e)` is called and the demand goes down by one (it stays at `Long.MAX_VALUE`, which is unbounded). Otherwise the body waits there, with the item, until a `request` arrives; that `request` sends the item and continues the body on its thread. |
+| After an item | The body continues at once, up to its next `yield return`: code between two of them may run before the subscriber asks for the next item. |
+| `yield return null` | `NullPointerException` in the body (rule 2.13), which ends the stream with `onError`. |
+| The body ends normally | `onComplete`. |
+| The body ends with an exception | `onError(t)`, with the exception as it was thrown (a failed `await` throws the cause of the `CompletionException`, as everywhere). |
+| `request(n)` with `n <= 0` | `onError(IllegalArgumentException)` (rule 3.9), and the body stops as for a cancel. If the body has not started, the error is signalled by that `request`; otherwise the body stops at its next `yield return` or `await` and the error is signalled when it has ended. |
+| `cancel()` | The body stops at its next `yield return`, or at once, on the thread that cancelled, if it waits at one. Cancelling while the body awaits stops it when that `await` resumes. It stops by a `CancellationException` thrown at that point, so `finally` blocks and `close()` calls run, and no signal is sent after the cancel. A body that catches the exception and goes on stops again at its next `yield return` or `await`. Cancelling before the first `request` runs nothing. |
+| `request` after `cancel`, or after the end | Ignored. |
+
+- **Signals are serial** (rule 1.3). `request` and `cancel` may be called from any thread, and from inside `onNext`
+  (re-entrantly). Demand is added with overflow capped at `Long.MAX_VALUE`. Whichever of the body and
+  the requester arrives second continues the body, as for the gate of an `await`; they never run it together.
+- **Stack depth.** A subscriber that requests one item inside `onNext`, or one that requests everything, does not make
+  the stack grow: 100,000 items run in constant stack.
+- **A subscriber that throws** from `onNext` is considered to have cancelled (rule 2.13): the exception ends the
+  body at its `yield return`, `finally` blocks run, and nothing more is signalled, the exception included.
+- **With `for (await ...)`** (section 4b) the stream composes with other streams: leaving the loop cancels the
+  producer, which runs its `finally` blocks.
+- Async lambdas that return a `Flow.Publisher` are not supported.
+
 ## 5. Execution
 
 An async lambda follows the rules of this section and sections 6 and 7 as an async method does.
@@ -301,9 +362,9 @@ public async(cancellable) CompletableFuture<Report> build(List<Part> parts) { ..
 
 ## 9. Not in this version
 
-Producing asynchronous streams (`async Flow.Publisher<T>` with `yield return`), other return types than
-`CompletableFuture<T>` and `CompletionStage<T>`, and a virtual-thread backend. Consuming a stream is
-`for (await T x : source)` (section 4b).
+Other return types than `CompletableFuture<T>`, `CompletionStage<T>` and `Flow.Publisher<T>`, async lambdas
+that produce streams, and a virtual-thread backend. Consuming a stream is `for (await T x : source)` (section 4b),
+producing one is `yield return` (section 4c).
 Continuations that switch executors are written with `await e on x`
 (section 5).
 
@@ -384,6 +445,18 @@ by name.
   `continue`), and resume (take the item or end the loop, then the body). The finally block calls `close()`, which
   cancels the subscription unless the stream ended; `break`, `return` and labeled jumps go through it like through
   any lowered finally. The desugared view that `javac` attributes is `for (T x : javaasync$.Await.each(source))`.
+- **`async Flow.Publisher<T>`.** The generated method returns a lambda `$subscriber -> { ... }`, so that `this` keeps
+  its meaning. Its body is the machine of a `Void` body, made for each subscriber: a local class `$Emitter<T>`
+  (the subscription, declared in front of the frame) holds the subscriber, the demand (an `AtomicLong`), the item
+  that waits and two flags, `started` and `parked`. `yield return e` stores `e` in the field `$item` and sets the
+  state that follows, then calls `$out.emit($frame.$item)`: true means the body goes on (the item was sent, or the
+  subscription was stopped), false means it waits, and `request`, `cancel` or an invalid request continues it.
+  The state that follows clears `$item` and tests `$out.stopped()`, which throws `CancellationException`. The
+  result future of the body is completed as always; `whenComplete` passes its outcome to `$out.end`, which signals
+  `onComplete` or `onError`, unless the subscription was cancelled. `emit` and the requests use the
+  `parked` flag to decide who continues the body, like the gate of an `await`, and a continuing
+  request that finds the demand used already waits again, so that no item is lost or sent twice. The
+  desugared view that `javac` attributes is `javaasync$.Await.<T>emit(e);`, and a `Void`-style body.
 - **Assert.** `assert c : m;` with `await` reads the assertion status of the class once
   (`assert flag = true;`), then evaluates `c`, and `m` only if `c` is false.
 - **Expressions (evaluation order).** `await` may appear in any operand. Operands
@@ -513,5 +586,5 @@ for them, as in Java.
 | JA0001 | Syntax error |
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
-| JA1001–JA1016 | Async/await rules, sections 3–4b (JA1016: the source of `for (await ...)` is not a `Flow.Publisher`; JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>` or `CompletionStage<T>`; JA1014: a word other than `cancellable` in `async(...)`; JA1015: `async(cancellable)` on a lambda) |
+| JA1001–JA1018 | Async/await rules, sections 3–4c (JA1018: `async(cancellable)` on a method that returns a `Flow.Publisher`; JA1017: `yield return` outside the body of a method that returns a `Flow.Publisher`; JA1016: the source of `for (await ...)` is not a `Flow.Publisher`; JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>` or `CompletionStage<T>`; JA1014: a word other than `cancellable` in `async(...)`; JA1015: `async(cancellable)` on a lambda) |
 | JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired; JA9006 and JA9007 are not reported for any supported source) |

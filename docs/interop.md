@@ -152,6 +152,42 @@ async CompletableFuture<List<String>> fetchAll(Flow.Publisher<String> keys) {
 - **`async(cancellable)`.** Cancelling the method's future makes the next resumption throw `CancellationException`,
   which cancels the subscription. A method that is waiting for an item that never comes is not woken by the cancellation.
 
+### Producing a stream
+
+[`StreamProducers.jasync`](../examples/features/StreamProducers.jasync)
+
+An async method that returns `Flow.Publisher<T>` produces a stream, with `yield return`. To the code that uses it,
+it is an ordinary `Flow.Publisher<T>`: a `SubmissionPublisher.subscribe`, a library adapter such as
+`JdkFlowAdapter.flowPublisherToFlux` or `FlowAdapters.toPublisher`, and `for (await ...)` all work.
+
+```java
+async Flow.Publisher<String> values(Iterable<String> keys) {
+    try {
+        for (String key : keys) {
+            yield return await fetch(key);   // fetched when the body reaches this line
+        }
+    } finally {
+        close();                             // also when the subscriber cancels
+    }
+}
+```
+
+- **Cold.** The call runs nothing; each `subscribe` runs the body again, from the start, and gives that subscriber
+  its own copy of the parameters. The body starts at the first `request`.
+- **Demand.** An item is sent only when the subscriber has requested one; otherwise the body waits at its
+  `yield return`. After an item the body runs on to its next `yield return` and waits there, so the next item is
+  computed before it is requested (one item ahead, not more).
+- **Where the body runs.** On the thread that called `request` or `subscribe` the first time, then on the thread that
+  completed the awaited stage, or that made the request the body was waiting for.
+- **Cancelling.** `cancel()` stops the body at its next `yield return`, or when the `await` it is in resumes. It does
+  so by throwing `CancellationException` there, so `finally` blocks and `close()` calls run, and the subscriber
+  receives nothing afterwards. A body that waits at a `yield return` is stopped at once, on the cancelling thread.
+- **Errors.** An exception of the body, also a failed `await`, ends the stream with `onError`. `request(0)`
+  or a negative request ends it with `onError(IllegalArgumentException)`, as the Reactive Streams rules require.
+- **A subscriber that throws** from `onNext` is treated as having cancelled: the body stops, and nothing is signalled.
+- **Not supported:** `return e;` (use `yield return e;`), `async(cancellable)` (the subscription already has `cancel`),
+  and async lambdas that return a `Flow.Publisher`.
+
 ## Callbacks written as classes
 
 Where a callback is an interface that an anonymous or local class implements, the method may be `async`
