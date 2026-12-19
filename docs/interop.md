@@ -121,6 +121,25 @@ List<CompletableFuture<Integer>> sizes = urls.stream()
   accepted: `stage.thenCompose(async x -> await f(x) + 1)`. The lambda still creates a `CompletableFuture`.
 - `await ... on executor` works inside an async lambda too.
 
+## Callbacks written as classes
+
+Where a callback is an interface that an anonymous or local class implements, the method may be `async`
+when it returns a `CompletableFuture` or `CompletionStage`, also inside the body of another async method:
+
+```java
+Function<String, CompletableFuture<String>> page = new Function<>() {
+    @Override
+    public async CompletableFuture<String> apply(String url) {
+        return await parse(await fetch(url));
+    }
+};
+```
+
+The class captures the variables of the body around it as Java requires (they are effectively final).
+A local class declared in a block that has an `await` is moved before the state machine's frame, so it can use
+constants, the parameters and the fields and methods of the enclosing class, but not a local variable that the
+method keeps across an `await`; write it as a member of the enclosing class or pass the variable to its constructor.
+
 ## Cancellation
 
 [`Cancellation.jasync`](../examples/interop/Cancellation.jasync)

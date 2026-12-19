@@ -703,17 +703,36 @@ public final class JavacAttribution {
             return candidate;
         }
 
-        /** Whether a local class is declared in the body being scanned, where its simple name is in scope. */
+        /**
+         * Whether a local class is declared in the body being scanned, or in the body of an async lambda or method
+         * inside it, with no other lambda or class in between: the state machine of that body declares it before its
+         * frame, so its simple name is in scope for what the frame keeps.
+         */
         private boolean isNameableLocal(TypeElement type) {
             if (bodyStart < 0) {
                 return false;
             }
-            com.sun.source.tree.Tree declaration = trees.getTree(type);
-            if (declaration == null) {
+            TreePath path = trees.getPath(type);
+            if (path == null) {
                 return false;
             }
-            long start = positions.getStartPosition(cu, declaration);
-            return start >= bodyStart && start < bodyEnd;
+            long start = positions.getStartPosition(cu, path.getLeaf());
+            if (start < bodyStart || start >= bodyEnd) {
+                return false;
+            }
+            for (TreePath p = path.getParentPath(); p != null; p = p.getParentPath()) {
+                com.sun.source.tree.Tree t = p.getLeaf();
+                if (t instanceof LambdaExpressionTree lambda) {
+                    return asyncLambdas.containsKey((int) positions.getStartPosition(cu, lambda));
+                }
+                if (t instanceof MethodTree method) {
+                    return method.getBody() != null && containsAsyncBody(method);
+                }
+                if (t instanceof com.sun.source.tree.ClassTree || t instanceof com.sun.source.tree.NewClassTree) {
+                    return false;
+                }
+            }
+            return false;
         }
 
         /**

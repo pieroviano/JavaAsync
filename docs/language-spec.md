@@ -71,6 +71,10 @@ returns its `CompletableFuture<T>`, which is a `CompletionStage<T>`; callers, in
 plain Java, see a `CompletionStage<T>` and nothing else changes. Other types are rejected
 because the generator would have to construct them and their completion contract is unknown.
 
+An async method may be a member of a local or anonymous class, also one declared in the body of an async
+method or lambda. `this` is then the instance of that class, and the local variables of the body around
+it are captured as Java requires (they are effectively final); section 11 describes how they are read.
+
 These checks are by name. Type attribution (section 10) then confirms that the
 return type is `java.util.concurrent.CompletableFuture` or `java.util.concurrent.CompletionStage`, that each returned value
 is assignable to `T`, and that a body with a non-`Void` `T` cannot complete
@@ -132,7 +136,8 @@ Supplier<CompletableFuture<Void>> job = async () -> {
   field initializer.
 - **Not supported.** A method reference cannot be marked `async`: a reference to an
   async method already returns its future. An async method inside an async lambda's
-  body (in a local or anonymous class) is JA9004, as in an async method.
+  body (in a local or anonymous class) is an ordinary async method of that class, with a state machine of its
+  own (section 11).
 
 ## 5. Execution
 
@@ -315,17 +320,48 @@ by name.
   get a suffix (`$frame$1`, `$step$1`) so that they do not collide with those of
   the body around it. The generated lines keep the `.jasync` line of the code they
   come from, for stack traces and breakpoints.
-- **Pattern variables** of `x instanceof T v` and of the patterns of a lowered `switch`
-  become frame fields like other locals.
+- **Pattern variables** of `x instanceof T v`, of record patterns (`x instanceof P(String s, int n)`,
+  nested ones too) and of the patterns of a lowered `switch` become frame fields like other
+  locals. A pattern variable of a `switch` that contains no `await` stays a local of that statement, where all of
+  its uses are.
+- **Local classes.** A local class, record, enum or interface declared in a block that is lowered
+  cannot stay there, because the states are separate blocks. Its declaration is moved before the frame, in the
+  order of the source and after the constants, under the name it has in the source, where the
+  frame's fields and every state can use it. The frame holds a variable of that type as it does any other.
+  Because it is declared there, it can use what is in scope there: fields and methods of the
+  class, constants (`K$k`), the parameters of the method or lambda, and, in an async lambda, the
+  variables of the body around it (read through the copies of that body). It is not given a name of its own
+  that differs from the source: two local classes of one async body with the same name, which the move would
+  put in one scope, are rejected (JA9004). A local class declared in a block without `await` stays where it is.
+- **Async methods of local and anonymous classes.** An async method in a class body inside an async body (method,
+  lambda or another such method) is generated like an async lambda: as a body of its own, where it appears, with a
+  `$Frame` of its own and suffixed names, reading the variables of the body around the class through the
+  copies of that body. An async method of a class declared in an ordinary method needs nothing of this.
+- **Types that cannot be written.** A variable, temporary or await result whose type cannot be written in the
+  method (an anonymous class, a local class that the frame cannot name, a class that is not
+  accessible there, an intersection type) is kept in a field of the nearest type that can: the nearest
+  supertype that can be written, or the first bound of an intersection type; type arguments that cannot
+  be written become wildcards bounded in the same way. An intersection type is cast back where
+  the value is read (`((A & B) $frame.x)`), which makes the generated method suppress the unchecked-cast warning
+  that javac gives for a parameterized bound. The value keeps its own class; only the static type seen by the code
+  that reads it is the nearest one. A member that only the unwritable type has, and that is not a
+  member of the type it is kept as, cannot be reached: the use is JA9005.
+- **Captures after an assignment.** A lambda or anonymous class gets its copy of a frame variable where it is
+  created. When the same statement assigns the variable before that point (`(x = f()) == null ? null : () -> x`,
+  `call(x = f(), () -> x)`), the copy is a blank `final` local that is declared before the statement and assigned
+  in evaluation order: `((x$c = $frame.x) == x$c | true ? LAMBDA : null)`. Where a copy is made by an inner
+  statement of the same text (a block of a switch expression, a rule), that statement declares it.
 
-Temporary restrictions, each reported rather than miscompiled:
+Restrictions that remain, each reported rather than miscompiled:
 
 | Restriction | Code |
 |---|---|
-| No local class declarations in a block that contains `await`, and no async method inside another async method's body | JA9004 |
-| Variables and values kept across `await` need a type that can be written in source in the method (not an anonymous class, an intersection type or a class that is not accessible there) | JA9005 |
-| A variable of a record pattern in `instanceof`, or of a pattern in a `switch` that contains no `await`, is used only in the statement or expression part that declares it, without `await` in between | JA9006 |
-| A lambda or class body in a method with `await` does not capture a variable that the same statement or expression assigns before it, where the variable is kept across `await` and no inner statement holds the lambda | JA9007 |
+| A local class declared in a block that contains `await` uses only constants, parameters of the method or lambda, and variables of the body around a lambda, not a local variable that the frame keeps (its declaration is moved before the frame, where that variable does not exist yet); and its name is not the name of another local class of the same async body | JA9004 |
+| A member that only the anonymous (or other unwritable) type of a variable or value has, and that the nearest writable type lacks, is not used (`var o = new Object() { int n; }` and then `o.n`), and a type with no writable approximation cannot be kept | JA9005 |
+| A lambda or anonymous class that captures a variable that its statement assigns before, and that is the operand of a cast (`(Supplier<String>) () -> x`) or inside a loop of that statement, where the copy cannot be taken at the point of creation | JA9007 |
+
+JA9006 is no longer reported for the supported patterns; the code is kept for a pattern variable of a
+`switch` that would be used where it is not in scope after the transformation, which no source reaches.
 
 A local constant variable (`final int K = 1;`) stays a constant: it is declared
 before the frame under a name of its own (`K$k`), and can be used as a `case`
@@ -341,4 +377,4 @@ for them, as in Java.
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
 | JA1001–JA1013 | Async/await rules, sections 3–4a (JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>` or `CompletionStage<T>`) |
-| JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired) |
+| JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired; JA9006 is not reported for any supported source) |
