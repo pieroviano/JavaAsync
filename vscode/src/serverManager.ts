@@ -23,6 +23,8 @@ export class ServerManager implements vscode.Disposable {
   private readonly listeners: ((client: LanguageClient) => void)[] = [];
   private generation = 0;
   jdk: JdkInfo | undefined;
+  /** Answers go to definition when the server has none (set by the extension). */
+  definitionFallback: ((document: vscode.TextDocument, position: vscode.Position) => Promise<vscode.Location[]>) | undefined;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -96,6 +98,14 @@ export class ServerManager implements vscode.Disposable {
       documentSelector: [{ scheme: 'file', language: 'jasync' }],
       outputChannel: this.output,
       traceOutputChannel: this.output,
+      middleware: {
+        // The server answers within the project's sources; for JDK and library classes it has no answer: ask Java.
+        provideDefinition: async (document, position, token, next) => {
+          const own = await next(document, position, token);
+          const empty = !own || (Array.isArray(own) && own.length === 0);
+          return empty && this.definitionFallback ? this.definitionFallback(document, position) : own;
+        },
+      },
       synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher('**/*.jasync') },
       errorHandler: {
         error: () => ({ action: ErrorAction.Continue }),

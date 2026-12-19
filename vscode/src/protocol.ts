@@ -22,6 +22,8 @@ export interface LineLocation {
   uri: string;
   /** 0-based */
   line: number;
+  /** All matching lines, 0-based: a statement can span several generated lines (older servers omit it). */
+  lines?: number[];
 }
 
 export interface GenerateAllResult {

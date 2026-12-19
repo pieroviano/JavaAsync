@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { findProjectDir, groupByProject, isManaged } from '../../src/projectLayout';
+import { findProjectDir, gradleGeneratedRoots, groupByProject, isGradle, isManaged } from '../../src/projectLayout';
 
 describe('project layout', () => {
   let root: string;
@@ -40,5 +40,23 @@ describe('project layout', () => {
     const groups = groupByProject([path.join(a, 'one.jasync'), path.join(a, 'two.jasync'), path.join(b, 'three.jasync')], [root]);
     assert.deepStrictEqual([...groups.keys()].sort(), [a, b].sort());
     assert.strictEqual(groups.get(a)?.length, 2);
+  });
+});
+
+describe('gradle layout', () => {
+  it('recognizes Gradle projects that are not Maven ones, and names the generated folders', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jasync-gradle-'));
+    try {
+      assert.ok(!isGradle(dir));
+      fs.writeFileSync(path.join(dir, 'build.gradle.kts'), '');
+      assert.ok(isGradle(dir));
+      fs.writeFileSync(path.join(dir, 'pom.xml'), '');
+      assert.ok(!isGradle(dir));
+      const roots = gradleGeneratedRoots(dir);
+      assert.ok(roots.generatedRoot.replace(/\\/g, '/').endsWith('build/generated-sources/javaasync'));
+      assert.ok(roots.testGeneratedRoot.replace(/\\/g, '/').endsWith('build/generated-test-sources/javaasync'));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

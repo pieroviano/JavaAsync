@@ -13,8 +13,37 @@
         <maven.compiler.release>17</maven.compiler.release>
     </properties>
 
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>6.1.3</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
     <build>
         <plugins>
+            <!-- m2e (the Java extension) picks up the generated test folder only through build-helper: see docs/build-integration.md. -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
+                <version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <id>add-jasync-test-source</id>
+                        <phase>generate-test-sources</phase>
+                        <goals>
+                            <goal>add-test-source</goal>
+                        </goals>
+                        <configuration>
+                            <sources>
+                                <source>${project.build.directory}/generated-test-sources/javaasync</source>
+                            </sources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>javaasync</groupId>
                 <artifactId>javaasync-maven-plugin</artifactId>
@@ -24,6 +53,8 @@
                         <goals>
                             <goal>generate</goal>
                             <goal>inject-smap</goal>
+                            <goal>generate-test</goal>
+                            <goal>inject-test-smap</goal>
                         </goals>
                     </execution>
                 </executions>

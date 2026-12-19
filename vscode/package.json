@@ -144,7 +144,11 @@
         },
         "javaasync.debug.openSourceWhenStoppedInGenerated": {
           "type": "string",
-          "enum": ["auto", "ask", "never"],
+          "enum": [
+            "auto",
+            "ask",
+            "never"
+          ],
           "default": "auto",
           "markdownDescription": "When the program stops in a generated Java file (a class without the line map), open the matching line of the `.jasync` file: `auto`, `ask` first, or `never`."
         },
@@ -152,6 +156,16 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "In a folder without a build tool (no `pom.xml`, no Gradle), offer to add the generated Java folder to `java.project.sourcePaths`, so that Java files see the generated classes."
+        },
+        "javaasync.navigation.redirectGeneratedToSource": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "When go to definition (or anything else) opens a generated Java file at a line inside it, open the matching line of the `.jasync` source instead. `JavaAsync: Show Generated Java` is not redirected."
+        },
+        "javaasync.versionCheck.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Warn when the `javaasync-maven-plugin` (or the `dev.javaasync` Gradle plugin) version of a project differs from the compiler bundled in this extension."
         },
         "javaasync.trace.server": {
           "type": "string",
@@ -188,13 +202,16 @@
     "build:tests": "tsc -p tsconfig.test.json",
     "test:unit": "npm run build:tests && mocha \"out-test/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run build:tests && node out-test/test/runTest.js",
-    "test": "npm run test:unit && npm run test:integration"
+    "test": "npm run test:unit && npm run test:integration",
+    "package": "node scripts/package.mjs",
+    "install-test-extensions": "node scripts/install-test-extensions.mjs"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.0",
     "@types/node": "^22.0.0",
     "@types/vscode": "1.90.0",
     "@vscode/test-electron": "^2.5.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.25.0",
     "mocha": "^11.0.0",
     "typescript": "^5.6.0",
@@ -203,5 +220,21 @@
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pieroviano/JavaAsync.git",
+    "directory": "vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/pieroviano/JavaAsync/issues"
+  },
+  "homepage": "https://github.com/pieroviano/JavaAsync/blob/main/docs/vscode.md",
+  "keywords": [
+    "java",
+    "async",
+    "await",
+    "jasync",
+    "CompletableFuture"
+  ]
 }

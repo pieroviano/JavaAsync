@@ -45,3 +45,16 @@ export function groupByProject(files: string[], stops: string[]): Map<string, st
   }
   return groups;
 }
+
+/** True for a Gradle project that is not also a Maven one. */
+export function isGradle(dir: string): boolean {
+  return !fs.existsSync(path.join(dir, 'pom.xml')) && ['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'].some((f) => fs.existsSync(path.join(dir, f)));
+}
+
+/** Where the Gradle plugin writes the generated Java (the Maven plugin writes to target/): main and test. */
+export function gradleGeneratedRoots(dir: string): { generatedRoot: string; testGeneratedRoot: string } {
+  return {
+    generatedRoot: path.join(dir, 'build', 'generated-sources', 'javaasync'),
+    testGeneratedRoot: path.join(dir, 'build', 'generated-test-sources', 'javaasync'),
+  };
+}

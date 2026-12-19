@@ -40,6 +40,8 @@ export class GeneratedFiles implements vscode.Disposable {
   private readonly subscriptions: vscode.Disposable[] = [];
   private syncTimer: NodeJS.Timeout | undefined;
   private syncing = false;
+  /** Called before a generated file is opened on purpose, so that it is not replaced by its source. */
+  onShowGenerated: ((uri: vscode.Uri) => void) | undefined;
 
   constructor(private readonly getClient: () => LanguageClient | undefined) {
     this.subscriptions.push(
@@ -86,6 +88,7 @@ export class GeneratedFiles implements vscode.Disposable {
       return undefined;
     }
     this.syncing = true;
+    this.onShowGenerated?.(vscode.Uri.parse(location.uri));
     return this.reveal(location, vscode.ViewColumn.Beside, true);
   }
 

@@ -72,6 +72,11 @@ describe('JavaAsync extension', function () {
     assert.ok(fs.existsSync(jdk.java));
   });
 
+  it('finds no version mismatch when the project uses the bundled compiler version', async () => {
+    await api.whenRunning();
+    assert.deepStrictEqual(await api.versionMismatches(), []);
+  });
+
   it('shows errors while typing, with a link to the diagnostic codes, and clears them', async () => {
     await api.whenRunning();
     const doc = await vscode.workspace.openTextDocument(greeter);
@@ -261,6 +266,118 @@ describe('JavaAsync extension', function () {
       vscode.debug.removeBreakpoints([breakpoint]);
       await vscode.debug.stopDebugging();
     }
+  });
+
+  describe('navigation between .jasync and Java', function () {
+    const gen = vscode.Uri.file(generated);
+
+    before(async function () {
+      await api.whenRunning();
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(greeter));
+      await vscode.commands.executeCommand('javaasync.regenerateAll');
+      await waitFor('the generated file', () => fs.existsSync(generated));
+      // The Java server imports the project slowly: wait until it resolves a call into the generated class.
+      const javaDoc = await vscode.workspace.openTextDocument(main);
+      await vscode.window.showTextDocument(javaDoc);
+      const at = javaDoc.positionAt(javaDoc.getText().indexOf('greetAsync') + 2);
+      await waitFor('the Java server to resolve greetAsync', async () => {
+        const d = await vscode.commands.executeCommand<(vscode.Location | vscode.LocationLink)[]>('vscode.executeDefinitionProvider', main, at);
+        return d?.length ? d : undefined;
+      }, 180000);
+    });
+
+    it('opens the .jasync source when go to definition from Java lands in generated code', async () => {
+      const javaDoc = await vscode.workspace.openTextDocument(main);
+      const editor = await vscode.window.showTextDocument(javaDoc);
+      const pos = javaDoc.positionAt(javaDoc.getText().indexOf('greetAsync') + 2);
+      editor.selection = new vscode.Selection(pos, pos);
+      await vscode.commands.executeCommand('editor.action.revealDefinition');
+      await waitFor('the .jasync source', () => vscode.window.activeTextEditor?.document.uri.fsPath === greeter.fsPath, 30000, () => String(vscode.window.activeTextEditor?.document.uri.fsPath));
+      const active = vscode.window.activeTextEditor as vscode.TextEditor;
+      assert.ok(active.document.lineAt(active.selection.active.line).text.includes('greetAsync'), active.document.lineAt(active.selection.active.line).text);
+    });
+
+    it('does not redirect when the setting is off', async () => {
+      const config = vscode.workspace.getConfiguration('javaasync');
+      await config.update('navigation.redirectGeneratedToSource', false, vscode.ConfigurationTarget.Workspace);
+      try {
+        const javaDoc = await vscode.workspace.openTextDocument(main);
+        const editor = await vscode.window.showTextDocument(javaDoc);
+        const pos = javaDoc.positionAt(javaDoc.getText().indexOf('greetAsync') + 2);
+        editor.selection = new vscode.Selection(pos, pos);
+        await vscode.commands.executeCommand('editor.action.revealDefinition');
+        await waitFor('the generated file', () => vscode.window.activeTextEditor?.document.uri.fsPath === gen.fsPath, 30000);
+        await new Promise((r) => setTimeout(r, 800));
+        assert.strictEqual(vscode.window.activeTextEditor?.document.uri.fsPath, gen.fsPath);
+      } finally {
+        await config.update('navigation.redirectGeneratedToSource', undefined, vscode.ConfigurationTarget.Workspace);
+      }
+    });
+
+    it('goes from .jasync to JDK classes through the Java extension', async () => {
+      const doc = await vscode.workspace.openTextDocument(greeter);
+      await vscode.window.showTextDocument(doc);
+      const pos = doc.positionAt(doc.getText().indexOf('completedFuture') + 3);
+      const defs = await waitFor('a definition of completedFuture', async () => {
+        const d = await vscode.commands.executeCommand<(vscode.Location | vscode.LocationLink)[]>('vscode.executeDefinitionProvider', greeter, pos);
+        return d?.length ? d : undefined;
+      }, 120000);
+      const uri = 'targetUri' in defs[0] ? defs[0].targetUri : defs[0].uri;
+      assert.ok(uri.scheme === 'jdt' || /CompletableFuture\.(java|class)$/.test(uri.path), uri.toString());
+      assert.ok(uri.path.includes('CompletableFuture'), uri.toString());
+    });
+
+    it('finds references to a .jasync method from Java and maps generated matches back', async () => {
+      const doc = await vscode.workspace.openTextDocument(greeter);
+      await vscode.window.showTextDocument(doc);
+      const pos = doc.positionAt(doc.getText().indexOf('greetAsync') + 2);
+      const refs = await waitFor('references to greetAsync', async () => {
+        const r = await vscode.commands.executeCommand<vscode.Location[]>('vscode.executeReferenceProvider', greeter, pos);
+        return r?.some((l) => l.uri.fsPath === main.fsPath) ? r : undefined;
+      }, 120000);
+      assert.ok(!refs.some((l) => l.uri.fsPath === gen.fsPath), 'no match inside the generated file');
+      assert.ok(refs.some((l) => l.uri.fsPath === greeter.fsPath), 'the declaration, mapped back to the source');
+    });
+
+    it('shows the call hierarchy of a .jasync method, with callers in Java', async function () {
+      this.timeout(400000);
+      const doc = await vscode.workspace.openTextDocument(greeter);
+      await vscode.window.showTextDocument(doc);
+      const pos = doc.positionAt(doc.getText().indexOf('greetAsync') + 2);
+      const items = await waitFor('a call hierarchy item', async () => {
+        const i = await vscode.commands.executeCommand<vscode.CallHierarchyItem[]>('vscode.prepareCallHierarchy', greeter, pos);
+        return i?.length ? i : undefined;
+      }, 120000);
+      assert.strictEqual(items[0].name.replace(/\(.*/, ''), 'greetAsync');
+      assert.strictEqual(items[0].uri.fsPath, greeter.fsPath);
+      const calls = await vscode.commands.executeCommand<vscode.CallHierarchyIncomingCall[]>('vscode.provideIncomingCalls', items[0]);
+      assert.ok(calls.some((c) => c.from.uri.fsPath === main.fsPath), JSON.stringify(calls.map((c) => c.from.uri.fsPath)));
+    });
+
+    it('lets the Java test extension discover tests written in .jasync', async function () {
+      if (!vscode.extensions.getExtension('vscjava.vscode-java-test')) {
+        this.skip();
+      }
+      const testSource = vscode.Uri.file(path.join(workspace, 'src', 'test', 'jasync', 'demo', 'GreeterTest.jasync'));
+      const testGenerated = vscode.Uri.file(path.join(workspace, 'target', 'generated-test-sources', 'javaasync', 'demo', 'GreeterTest.java'));
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(testSource));
+      await vscode.commands.executeCommand('javaasync.regenerateAll');
+      await waitFor('the generated test', () => fs.existsSync(testGenerated.fsPath));
+      interface Item { fullName?: string; label?: string; uri?: string; children?: Item[] }
+      const names = (items: Item[]): string[] => items.flatMap((i) => [i.fullName ?? i.label ?? '', ...names(i.children ?? [])]);
+      const found = await waitFor('vscode-java-test to find greetsTwice', async () => {
+        const items = await vscode.commands.executeCommand<Item[]>('java.execute.workspaceCommand', 'vscode.java.test.findTestTypesAndMethods', testGenerated.toString());
+        return items && names(items).some((n) => n.includes('greetsTwice')) ? items : undefined;
+      }, 180000, () => 'tests are found in the generated Java only');
+      // The test items point to the generated Java; opening one lands in the source through the redirect.
+      assert.ok(found.length > 0);
+      const doc = await vscode.workspace.openTextDocument(testGenerated);
+      const line = doc.getText().split('\n').findIndex((l) => l.includes('greetsTwice'));
+      await vscode.window.showTextDocument(doc, { selection: new vscode.Range(line, 5, line, 5) });
+      await waitFor('the test source', () => vscode.window.activeTextEditor?.document.uri.fsPath === testSource.fsPath);
+      const active = vscode.window.activeTextEditor as vscode.TextEditor;
+      assert.ok(active.document.lineAt(active.selection.active.line).text.includes('greetsTwice'));
+    });
   });
 
   it('restarts the server on command', async () => {

@@ -16,8 +16,8 @@ function prepareExtensionsDir(dir: string): void {
   if (!redhat) {
     throw new Error('redhat.java is not installed in ' + installed + ': install it first (code --install-extension redhat.java).');
   }
-  // The Java debugger is needed only by the debugging test, which skips itself without it.
-  for (const name of [redhat, find('vscjava.vscode-java-debug-')]) {
+  // The Java debugger and the Java test runner are needed only by their tests, which skips itself without it.
+  for (const name of [redhat, find('vscjava.vscode-java-debug-'), find('vscjava.vscode-java-test-')]) {
     if (!name) {
       continue;
     }

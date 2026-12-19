@@ -1,0 +1,20 @@
+package demo;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.util.concurrent.CompletableFuture;
+import org.junit.jupiter.api.Test;
+
+public class GreeterTest {
+
+    private async CompletableFuture<String> greetTwice(String name) {
+        String first = await new Greeter().greetAsync(name);
+        String second = await new Greeter().greetAsync(first);
+        return second;
+    }
+
+    @Test
+    void greetsTwice() throws Exception {
+        assertEquals("Hello, Hello, Ada", greetTwice("Ada").get());
+    }
+}

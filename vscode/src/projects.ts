@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { LanguageClient } from 'vscode-languageclient/node';
-import { groupByProject, isManaged } from './projectLayout';
+import { gradleGeneratedRoots, groupByProject, isGradle, isManaged } from './projectLayout';
 import { Methods, ProjectConfig } from './protocol';
 
 /** The part of the API of redhat.java (version 0.14) that we use. */
@@ -87,6 +87,9 @@ export class ProjectSync implements vscode.Disposable {
     const projects: ProjectConfig[] = [];
     for (const [dir, group] of groups) {
       const config: ProjectConfig = { root: vscode.Uri.file(dir).toString() };
+      if (isGradle(dir)) {
+        Object.assign(config, gradleGeneratedRoots(dir));
+      }
       if (api && ready) {
         try {
           const result = await api.getClasspaths(vscode.Uri.file(group[0]).toString(), { scope: 'test' });

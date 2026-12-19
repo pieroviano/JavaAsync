@@ -3,8 +3,10 @@ import { LanguageClient } from 'vscode-languageclient/node';
 import { DebugSupport } from './debug';
 import { GeneratedCodeLensProvider, GeneratedFiles } from './generated';
 import { JdkInfo } from './jdk';
+import { NavigationSupport } from './navigation';
 import { ProjectSync } from './projects';
 import { ServerManager, ServerState } from './serverManager';
+import { VersionWatcher } from './versionWatcher';
 
 /** What the extension returns from activate: for other extensions and for the tests. */
 export interface JavaAsyncApi {
@@ -17,6 +19,8 @@ export interface JavaAsyncApi {
   configure(): Promise<void>;
   /** Builds and writes the SMAP into the class files, as before a debug launch. */
   prepareLaunch(): Promise<{ classes: number } | undefined>;
+  /** The projects whose build uses another JavaAsync version than the bundled compiler. */
+  versionMismatches(): Promise<{ project: string; declared: string; bundled: string }[]>;
 }
 
 let manager: ServerManager | undefined;
@@ -28,8 +32,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<JavaAs
   const projects = new ProjectSync(context.workspaceState, output);
   const files = new GeneratedFiles(() => manager?.getClient());
   const debug = new DebugSupport(() => manager?.getClient(), output);
-  context.subscriptions.push(manager, projects, files, debug);
+  const navigation = new NavigationSupport(() => manager?.getClient(), output);
+  files.onShowGenerated = (u) => navigation.suppressRedirect(u);
+  manager.definitionFallback = (d, p) => navigation.definitionViaJava(d, p);
+  context.subscriptions.push(manager, projects, files, debug, navigation);
 
+  const versions = new VersionWatcher(context.workspaceState, output);
   let running: Promise<void>;
   let resolveRunning: () => void;
   const resetRunning = () => {
@@ -38,6 +46,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<JavaAs
   resetRunning();
   manager.onStarted((client) => {
     projects.attach(client);
+    void versions.run(client).catch((e) => output.appendLine('Version check failed: ' + e));
     resolveRunning();
   });
 
@@ -69,6 +78,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<JavaAs
     whenRunning: () => running,
     configure: () => projects.send(),
     prepareLaunch: () => debug.prepareLaunch(),
+    versionMismatches: async () => {
+      const client = manager?.getClient();
+      return client ? versions.check(client) : [];
+    },
   };
 }
 
