@@ -135,7 +135,19 @@ public final class JavacAttribution {
 
     private static Result attribute(List<Unit> units, StandardJavaFileManager files,
                                     DiagnosticCollector<JavaFileObject> collector) {
+        boolean lambdas = units.stream().anyMatch(u -> u.methods().stream().anyMatch(AsyncMethod::isLambda));
+        // As in 0.4.0 first. Only if that fails, with the helper that lets an async lambda without a value be an empty
+        // stream: its intersection result type changes inference and overload resolution of calls around lambdas.
+        Result first = attribute(units, files, Desugarer.HELPER_SOURCE, !lambdas);
+        if (!lambdas || first.errors().isEmpty()) {
+            return first;
+        }
+        return attribute(units, files, Desugarer.HELPER_SOURCE_STREAMS, true);
+    }
+
+    private static Result attribute(List<Unit> units, StandardJavaFileManager files, String helper, boolean refine) {
         JavaCompiler javac = systemCompiler();
+        DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
         // By URI: javac wraps the file objects it is given, so identity does not survive.
         Map<URI, Unit> unitsBySource = new HashMap<>();
         Map<Unit, OffsetMap> maps = new IdentityHashMap<>();
@@ -150,7 +162,7 @@ public final class JavacAttribution {
             unitsBySource.put(file.toUri(), u);
             sources.add(file);
         }
-        sources.add(new Source(Desugarer.HELPER_PATH, Desugarer.HELPER_SOURCE));
+        sources.add(new Source(Desugarer.HELPER_PATH, helper));
 
         try {
             JavacTask task = (JavacTask) javac.getTask(null, files, collector,
@@ -165,7 +177,7 @@ public final class JavacAttribution {
                 }
             }
             if (!errors.isEmpty()) {
-                return new Result(List.of(), refineLambdaErrors(units, files, errors, unitsBySource));
+                return new Result(List.of(), refine ? refineLambdaErrors(units, files, errors, unitsBySource) : errors);
             }
 
             Map<Unit, SemanticModel> models = new IdentityHashMap<>();
@@ -289,7 +301,7 @@ public final class JavacAttribution {
             probeUnits.put(file.toUri(), u);
             sources.add(file);
         }
-        sources.add(new Source(Desugarer.HELPER_PATH, Desugarer.HELPER_SOURCE));
+        sources.add(new Source(Desugarer.HELPER_PATH, Desugarer.HELPER_SOURCE_STREAMS));
         DiagnosticCollector<JavaFileObject> probe = new DiagnosticCollector<>();
         try {
             JavacTask task = (JavacTask) systemCompiler().getTask(null, files, probe,

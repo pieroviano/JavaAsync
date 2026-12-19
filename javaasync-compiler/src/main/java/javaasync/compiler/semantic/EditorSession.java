@@ -161,6 +161,27 @@ public final class EditorSession {
     }
 
     private void run(List<Unit> units, StandardJavaFileManager files) throws IOException {
+        run(units, files, Desugarer.HELPER_SOURCE);
+        boolean lambdas = units.stream().anyMatch(u -> u.methods().stream().anyMatch(AsyncMethod::isLambda));
+        int before = problems.values().stream().mapToInt(List::size).sum();
+        if (lambdas && before > 0) {
+            // As in JavacAttribution: the helper for lambdas that are empty streams only if the plain one has errors.
+            reset();
+            run(units, files, Desugarer.HELPER_SOURCE_STREAMS);
+            if (problems.values().stream().mapToInt(List::size).sum() > before) {
+                reset();
+                run(units, files, Desugarer.HELPER_SOURCE);
+            }
+        }
+    }
+
+    private void reset() {
+        views.clear();
+        viewsBySource.clear();
+        problems.clear();
+    }
+
+    private void run(List<Unit> units, StandardJavaFileManager files, String helper) throws IOException {
         javax.tools.JavaCompiler javac = JavacAttribution.systemCompiler();
         List<JavaFileObject> sources = new ArrayList<>();
         for (int i = 0; i < units.size(); i++) {
@@ -173,7 +194,7 @@ public final class EditorSession {
             viewsBySource.put(file.toUri(), view);
             sources.add(file);
         }
-        sources.add(new Source(Desugarer.HELPER_PATH, Desugarer.HELPER_SOURCE));
+        sources.add(new Source(Desugarer.HELPER_PATH, helper));
 
         DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
         // Attribute after errors: the editor wants every attribution error and type it can get. Flow analysis is not run

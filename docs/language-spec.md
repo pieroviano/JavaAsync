@@ -290,6 +290,11 @@ the body at its `yield return`, running `finally` blocks.
   `Flow.Publisher<T>` target (JA1013 otherwise: for example `Supplier<CompletableFuture<T>>`, `Supplier<String>`,
   `Runnable`, or a `Flow.Publisher<?>`). A lambda with a `Flow.Publisher<T>` target and no `yield return` is a valid
   empty stream: it completes at the first request.
+- **Overloads and generic calls.** A lambda with no value and no `yield return` is attributed as a
+  `CompletableFuture<Void>` first, as before streams: in `run(Supplier<T>)` it infers `T = CompletableFuture<Void>`, and
+  with `m(Supplier<CompletableFuture<Void>>)` and `m(Gen)` (`Gen` returns a `Flow.Publisher`) it calls the first. Only
+  if that has errors is it attributed as an empty stream. A lambda with `yield return` passed to such an overloaded
+  pair is ambiguous for `javac` (JA0002): name the target type with a cast or a variable.
 - **A block body.** The body of a stream lambda is a block. An expression body (`async () -> e`) whose target
   returns a `Flow.Publisher` is JA1019: a stream cannot return a value, and an expression body would mean one.
 - **Inside the body.** The rules of section 4c apply: `yield return e;` emits an item (`e` must be assignable to `T`,

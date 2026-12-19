@@ -28,7 +28,7 @@ final class Desugarer {
     static final String HELPER_PACKAGE = "javaasync$";
     static final String HELPER_CLASS = HELPER_PACKAGE + ".Await";
     static final String HELPER_PATH = HELPER_PACKAGE + "/Await.java";
-    static final String HELPER_SOURCE = """
+    private static final String HELPER_TEMPLATE = """
             package javaasync$;
 
             public final class Await {
@@ -65,15 +65,7 @@ final class Desugarer {
                     throw new UnsupportedOperationException();
                 }
 
-                public static <R extends java.util.concurrent.CompletableFuture<Void>
-                        & java.util.concurrent.Flow.Publisher<?>> R done() {
-                    throw new UnsupportedOperationException();
-                }
-
-                public static <X, R extends java.util.concurrent.CompletableFuture<X>
-                        & java.util.concurrent.Flow.Publisher<?>> R probe() {
-                    throw new UnsupportedOperationException();
-                }
+                //DONE-PROBE
 
                 public static <T> java.util.concurrent.Flow.Publisher<T> probeStream() {
                     throw new UnsupportedOperationException();
@@ -92,6 +84,36 @@ final class Desugarer {
                 }
             }
             """;
+
+    /**
+     * The helper with {@code done()} and {@code probe()} that return a {@code CompletableFuture}: attribution as in
+     * 0.4.0, which keeps generic and overloaded calls with async lambdas as they were.
+     */
+    static final String HELPER_SOURCE = HELPER_TEMPLATE.replace("//DONE-PROBE", """
+            public static java.util.concurrent.CompletableFuture<Void> done() {
+                        throw new UnsupportedOperationException();
+                    }
+
+                    public static <T> java.util.concurrent.CompletableFuture<T> probe() {
+                        throw new UnsupportedOperationException();
+                    }""");
+
+    /**
+     * The helper whose {@code done()} and {@code probe()} also fit a target that returns a {@code Flow.Publisher}: an
+     * async lambda without a value, and without {@code yield return}, is then an empty stream. It is used when
+     * attribution with {@link #HELPER_SOURCE} has errors, because an intersection result type changes how javac infers
+     * a generic call and resolves an overloaded one.
+     */
+    static final String HELPER_SOURCE_STREAMS = HELPER_TEMPLATE.replace("//DONE-PROBE", """
+            public static <R extends java.util.concurrent.CompletableFuture<Void>
+                            & java.util.concurrent.Flow.Publisher<?>> R done() {
+                        throw new UnsupportedOperationException();
+                    }
+
+                    public static <X, R extends java.util.concurrent.CompletableFuture<X>
+                            & java.util.concurrent.Flow.Publisher<?>> R probe() {
+                        throw new UnsupportedOperationException();
+                    }""");
 
     /** What javac's message names when the source of a {@code for (await ...)} is not a publisher. */
     static final String NOT_A_PUBLISHER = "NotAPublisher";
