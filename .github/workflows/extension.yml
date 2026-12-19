@@ -47,6 +47,11 @@ jobs:
       - name: Install the Java extensions that the integration tests use
         working-directory: vscode
         run: npm run install-test-extensions
+      - name: Raise the inotify limits (VS Code and the Java server both watch the workspace)
+        if: runner.os == 'Linux'
+        run: |
+          echo "before: instances $(cat /proc/sys/fs/inotify/max_user_instances), watches $(cat /proc/sys/fs/inotify/max_user_watches)"
+          sudo sysctl -w fs.inotify.max_user_instances=1024 fs.inotify.max_user_watches=524288
       - name: Integration tests (Linux needs a display)
         if: runner.os == 'Linux'
         working-directory: vscode
