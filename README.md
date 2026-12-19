@@ -95,11 +95,20 @@ The `javaasync-maven-plugin` translates `src/main/jasync` and `src/test/jasync` 
 `.java` and `.jasync` files can use each other, and keeps the `.jasync` line numbers for debuggers.
 See [docs/build-integration.md](docs/build-integration.md).
 
+### Gradle
+
+The plugin `dev.javaasync` (`javaasync-gradle-plugin/`, a separate Gradle build with its own wrapper) adds a generation
+task before `compileJava` for each source set and writes the debugging line map into the classes. See
+[docs/build-integration.md](docs/build-integration.md#gradle).
+
 ### Visual Studio Code
 
 The extension in [vscode/](vscode/README.md) edits `.jasync` files with errors as you type, writes the generated
 Java on save, and works together with the Java extension (`redhat.java`), so that Java files see the async
-classes. It is not published; build it from source (see its README).
+classes. It also navigates from `.jasync` into the JDK and libraries, finds references and the call hierarchy through the
+Java extension, and warns when the project uses another JavaAsync version than the extension. It is not published; build the
+VSIX with `npm run package` in `vscode/`. Setup, navigation, tests and limits are in [docs/vscode.md](docs/vscode.md); a
+project to try is [samples/vscode-sample](samples/vscode-sample/README.md).
 
 ### Reading and debugging generated code
 
@@ -148,6 +157,7 @@ JavaAsync/
 ├── javaasync-compiler/      analysis, code generation, CLI (javaasync.compiler.cli.Main)
 ├── javaasync-smap/          writes the debug information (JSR-45 SMAP) into class files
 ├── javaasync-maven-plugin/  Maven goals generate, generate-test, inject-smap, inject-test-smap
+├── javaasync-gradle-plugin/ the Gradle plugin dev.javaasync (a separate Gradle build, not in the Maven reactor)
 ├── javaasync-language-server/  language server (LSP over stdio): diagnostics as you type, Java on save
 ├── vscode/                  the Visual Studio Code extension (TypeScript, built with npm, not part of Maven)
 ├── examples/                sample .jasync sources, checked by the tests

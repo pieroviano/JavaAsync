@@ -15,8 +15,9 @@ Edit `.jasync` files (Java with `async`/`await`) in VS Code, next to `.java` fil
 - **Language features** inside `.jasync` files, computed with javac on the Java that each file stands for:
   - hover (signature, Javadoc; on `await`, the awaited type `CompletableFuture<String> ? String`);
   - completion of names in scope, members after `.`, and `async`/`await` where they are legal, and signature help;
-  - go to definition (in the file, in other `.jasync` files and in the `.java` sources of the project; not yet
-    into jars or the JDK), outline, folding, highlights of a name, semantic highlighting (also marks `async` methods);
+  - go to definition (in the file, in other `.jasync` files and in the `.java` sources of the project, and into the
+    JDK and libraries through the Java extension), find references and call hierarchy (through the Java extension on the
+    generated code, mapped back), outline, folding, highlights of a name, semantic highlighting (also marks `async` methods);
   - quick fixes: change the return type to `CompletableFuture<T>`, add `await`, make a method async, remove
     `async` / `synchronized` / `throws`, import a JDK type;
   - rename of local variables and parameters.
@@ -44,6 +45,8 @@ Edit `.jasync` files (Java with `async`/`await`) in VS Code, next to `.java` fil
 | `javaasync.jdk.home` | JDK 25+ for the server |
 | `javaasync.server.vmargs` | extra JVM arguments for the server |
 | `javaasync.server.debounce` | delay in ms between typing and analysis (default 300) |
+| `javaasync.navigation.redirectGeneratedToSource` | when go to definition opens a generated Java file, open the `.jasync` source instead (default on) |
+| `javaasync.versionCheck.enabled` | warn when the project's plugin version differs from the bundled compiler (default on) |
 | `javaasync.trace.server` | `off`, `messages` or `verbose`: protocol trace in the `JavaAsync` output |
 | `javaasync.generatedFolder.addToSourcePaths` | offer to add the generated folder to `java.project.sourcePaths` |
 
@@ -59,6 +62,7 @@ npm install
 npm run build-server   # Maven: javaasync-language-server, copied to server/
 npm run build          # type check, esbuild bundle to out/extension.js, copy the server jar
 npm test               # unit tests, then the extension tests in VS Code
+npm run package        # builds the server and the extension and writes dist/javaasync-<version>.vsix (does not publish)
 ```
 
 - `npm run test:unit`: JDK discovery, restart backoff, project layout and the TextMate grammar (the grammar test

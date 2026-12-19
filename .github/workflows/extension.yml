@@ -1,0 +1,84 @@
+name: extension
+
+# The VS Code extension (unit and integration tests on three systems, and the VSIX) and the Gradle plugin.
+# Nothing here publishes: the VSIX is only kept as a build artifact.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  extension:
+    name: extension on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: vscode/package-lock.json
+      - name: Build and install the Java modules (the tests use the Maven plugin from the local repository)
+        run: ./mvnw --batch-mode install -DskipTests -Dinvoker.skip=true
+      - name: Install the npm dependencies
+        working-directory: vscode
+        run: npm ci
+      - name: Copy the language server into the extension
+        working-directory: vscode
+        run: npm run copy-server
+      - name: Unit tests
+        working-directory: vscode
+        run: npm run test:unit
+      - name: Install the Java extensions that the integration tests use
+        working-directory: vscode
+        run: npm run install-test-extensions
+      - name: Integration tests (Linux needs a display)
+        if: runner.os == 'Linux'
+        working-directory: vscode
+        run: xvfb-run -a npm run test:integration
+      - name: Integration tests
+        if: runner.os != 'Linux'
+        working-directory: vscode
+        run: npm run test:integration
+      - name: Package the VSIX
+        if: runner.os == 'Linux'
+        working-directory: vscode
+        run: npm run package -- --skip-server-build
+      - name: Keep the VSIX
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: javaasync-vsix
+          path: vscode/dist/*.vsix
+          if-no-files-found: error
+
+  gradle-plugin:
+    name: gradle plugin on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Install the compiler into the local Maven repository (the plugin depends on it)
+        run: ./mvnw --batch-mode install -DskipTests -Dinvoker.skip=true -pl javaasync-compiler,javaasync-smap -am
+      - name: Test the plugin (Gradle TestKit)
+        working-directory: javaasync-gradle-plugin
+        run: ./gradlew --no-daemon test

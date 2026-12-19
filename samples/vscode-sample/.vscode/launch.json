@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "name": "Main (debug .jasync files too)",
+      "request": "launch",
+      "mainClass": "demo.Main"
+    }
+  ]
+}

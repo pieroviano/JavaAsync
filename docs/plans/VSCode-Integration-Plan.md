@@ -637,39 +637,100 @@ VS Code runs and `mvn` builds (plan A).
 
 ### Phase 6 --- Navigation across Java and JavaAsync
 
--   [ ] From Java to `.jasync`: when go-to-definition opens a generated file, redirect to
+-   [x] From Java to `.jasync`: when go-to-definition opens a generated file, redirect to
     the source declaration through the source map. The extension listens to
     `window.onDidChangeActiveTextEditor` for files carrying the generated marker; a
     setting controls this, on by default.
--   [ ] From `.jasync` to binaries and the JDK: ask jdt.ls through
+    -   Done in `vscode/src/navigation.ts` (setting `javaasync.navigation.redirectGeneratedToSource`). A generated file is
+        recognized by the marker or the `.jasyncmap` next to it. It is redirected only when the cursor is below the
+        banner (a definition sets the selection; a plain open lands on line 0), and not when **Show Generated Java**
+        opened it. Tested in VS Code: `editor.action.revealDefinition` in `Main.java` on `greetAsync` ends in
+        `Greeter.jasync` on the line of the declaration; with the setting off the generated file stays.
+    -   The server's `javaasync/generatedLocation` answers now also list all generated lines of a statement (`lines`;
+        an `await` statement is several lines and the first is only a hoisted declaration).
+-   [x] From `.jasync` to binaries and the JDK: ask jdt.ls through
     `vscode.executeWorkspaceSymbolProvider` / `vscode.executeDefinitionProvider` on a
     generated location, so `jdt://` class-file views open as they do for Java.
--   [ ] Find references and call hierarchy from `.jasync` declarations:
+    -   Done differently: a middleware on the language client's `provideDefinition` asks `vscode.executeDefinitionProvider`
+        on the generated line when the server has no answer, and maps results in generated files back. Not
+        `executeWorkspaceSymbolProvider` (not needed). The column comes from the same identifier on the mapped line
+        (the map is line based). Tested: definition of `completedFuture` gives the JDK class (`jdt:` or the class file).
+-   [x] Find references and call hierarchy from `.jasync` declarations:
     -   combine the server's own results in `.jasync` files with jdt.ls results on the
         generated Java, mapped back;
     -   drop matches inside generated files.
--   [ ] Test Explorer: tests written in `.jasync` (JUnit methods in `src/test/jasync`) run
+    -   References: the server has no references provider, so a provider in the extension combines the same-file
+        highlights of the server (locals) with the Java extension's references to the generated declaration; matches in
+        generated files are mapped back to the `.jasync` line, matches that cannot be mapped are dropped. Tested: references
+        of `greetAsync` include `Main.java` and the `.jasync` declaration, none in the generated file.
+    -   Call hierarchy (incoming and outgoing) is a provider for `jasync` over `vscode.prepareCallHierarchy` /
+        `provideIncomingCalls` / `provideOutgoingCalls` on the generated method. Tested: incoming calls of `greetAsync` list
+        `Main.main`; the item is at `Greeter.jasync`. Only incoming calls were tested, outgoing calls were not.
+    -   Found in testing: sessions of these commands are numbered by each provider on its own, so a nested call from our
+        provider was routed back to it (endless recursion). The items are prepared again right before each expansion.
+    -   Not done: references and call hierarchy started in a `.java` file still show the generated file for a
+        `.jasync` declaration (those providers are the Java extension's).
+-   [x] Test Explorer: tests written in `.jasync` (JUnit methods in `src/test/jasync`) run
     through the generated classes. Verify that vscode-java-test discovers them and maps
     results back to source lines.
+    -   Verified: `vscode.java.test.findTestTypesAndMethods` (the Java test extension's server command) finds
+        `GreeterTest.greetsTwice` in the generated file, and opening the generated test location is redirected to the
+        `.jasync` line of the method.
+    -   Not done: results are not mapped back. The Testing view shows the tests under the generated file and its
+        failure messages and stack traces name generated files; running from the Testing view was not automated.
+    -   **Finding**: m2e did not register `target/generated-test-sources/javaasync` as a test source folder
+        (`generate-test` is not run when the project is configured, or its roots are not read), and the Java test
+        extension then fails with "not on its project's build path". Adding
+        `build-helper-maven-plugin:add-test-source` for the folder fixes it; the fixture and the sample do so and
+        `docs/vscode.md` and `docs/build-integration.md` describe it. A change in the Maven plugin would be better; not found.
+
+Done when (checked): from a `.jasync` file, definition reaches a JDK class and references and call hierarchy reach Java
+callers; from Java, definition into an async method lands in the `.jasync` source.
 
 ### Phase 7 --- Packaging, Gradle, release
 
--   [ ] Gradle plugin (`dev.javaasync` or similar): a source set extension, a generate
+-   [x] Gradle plugin (`dev.javaasync` or similar): a source set extension, a generate
     task wired before `compileJava`, and Buildship support for jdt.ls. Same integration
     tests as Maven.
--   [ ] Extension packaging:
+    -   `javaasync-gradle-plugin/` (its own Gradle build and wrapper, 9.9.4; outside the Maven reactor). Per source set a
+        `generate<Set>Jasync` task, the output folder is added to the set's Java sources, the SMAP is injected in a `doLast` of
+        `compileJava`. TestKit tests (6, passing on JDK 25 and Gradle 9.9.4): generation and SMAP in main and test classes, up to
+        date, regeneration, removal of deleted outputs, errors with file, line and code, no sources, the Eclipse
+        synchronization tasks. Not a "source set extension" (a plain convention: `src/<set>/jasync`).
+    -   Buildship support is only configured (`eclipse.synchronizationTasks`); **not run in VS Code**. The VS Code extension
+        sends the Gradle generated folders (`build/generated-sources/javaasync`) to the server; the unit test covers the
+        layout, no integration test with a Gradle project in VS Code.
+    -   Not tested: other Gradle versions, the configuration cache, multi-project builds, Kotlin DSL builds (only
+        Groovy), build cache (the task is not cacheable on purpose).
+-   [x] Extension packaging:
     -   `vsce package` with the server jar bundled;
     -   one platform-independent VSIX;
     -   a CI job that builds and tests the extension on Windows, Linux and macOS.
--   [ ] Version alignment: the extension warns when the project's
+    -   `npm run package` builds the server and the bundle and writes `vscode/dist/javaasync-<version>.vsix` with
+        `@vscode/vsce` (the server jar and the bundle are inside, no `node_modules`). The license check is skipped because
+        the repository has no license (owner's decision).
+    -   `.github/workflows/extension.yml`: the extension on ubuntu, windows and macos (unit tests, integration tests with the
+        Java extensions installed by `npm run install-test-extensions`, `xvfb` on Linux), the VSIX kept as a build artifact
+        (not published), and the Gradle plugin tests on ubuntu and windows. **The workflow was not run** (nothing was pushed);
+        the macOS and Linux steps in particular are unverified.
+-   [x] Version alignment: the extension warns when the project's
     `javaasync-maven-plugin` version differs from the bundled compiler, because the
     generated code may differ.
+    -   `versionCheck.ts` (pom with `${property}`, Gradle plugin version in Groovy and Kotlin DSL) and `versionWatcher.ts`
+        (once per pair of versions, can be dismissed, setting `javaasync.versionCheck.enabled`). Unit tests for the
+        parsing and comparison; the integration test only checks that no warning appears for the matching fixture
+        (the warning dialog itself was not tested).
 -   [ ] Publish:
     -   VS Code Marketplace and Open VSX;
     -   the Maven plugin to Maven Central (this needs signing and a namespace, to be decided).
--   [ ] Documentation:
+    -   Not done on purpose: publishing needs the owner's approval and credentials (publisher account, tokens, signing
+        keys), a namespace for Maven Central and the Gradle plugin portal, and a license for the repository.
+-   [x] Documentation:
     -   `docs/vscode.md` (setup, settings, limitations);
     -   a README section and a sample workspace.
+    -   `docs/vscode.md` (setup, navigation, tests, versions, limitations, debugging), the README sections for Gradle and VS Code,
+        `docs/build-integration.md` (Gradle and the m2e test folder) and `samples/vscode-sample` (builds and tests with
+        Maven; opened in VS Code only through the test fixture, which is nearly the same project).
 
 ## 6. Testing strategy
 

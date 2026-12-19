@@ -1,0 +1,16 @@
+package demo;
+
+import java.util.concurrent.CompletableFuture;
+
+public class Greeter {
+
+    private async CompletableFuture<String> prefix() {
+        return await CompletableFuture.supplyAsync(() -> "Hello, ");
+    }
+
+    /** Try: hover on await, go to definition on supplyAsync, set a breakpoint on the return line. */
+    public async CompletableFuture<String> greetAsync(String name) {
+        String prefix = await prefix();
+        return prefix + name;
+    }
+}

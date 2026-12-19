@@ -15,6 +15,7 @@ target/
 vscode/node_modules/
 vscode/out/
 vscode/out-test/
+vscode/dist/
 vscode/server/
 vscode/.vscode-test/
 *.vsix

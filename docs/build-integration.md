@@ -112,3 +112,62 @@ debug information there.
   (its tests read the `SourceDebugExtension` of the classes); `broken` checks the error report.
   They run against the plugin that was just built, in `target/local-repo`; everything else comes from the
   normal local repository. `-Dinvoker.skip=true` skips them.
+
+## Gradle
+
+The Gradle plugin `dev.javaasync` (module `javaasync-gradle-plugin`, a separate Gradle build with its own wrapper, not part
+of the Maven reactor) does for Gradle what the Maven plugin does:
+
+```groovy
+plugins {
+    id 'java'
+    id 'dev.javaasync' version '0.2.0-SNAPSHOT'
+}
+```
+
+- For every source set it adds the task `generate<Set>Jasync` (`generateJasync` for `main`, `generateTestJasync` for
+  `test`). It translates `src/<set>/jasync` to `build/generated-sources/javaasync` (`build/generated-test-sources/javaasync`
+  for `test`) and adds that folder to the Java sources of the set, so `compileJava` runs after it. Next to each file it
+  writes `Name.java.jasyncmap` and `Name.java.smap`, as the Maven plugin does.
+- After `compileJava` (an action of that task) it writes the SMAP into the class files, so debuggers show `.jasync` files and
+  lines. It is repeatable and runs after an incremental compile too.
+- The class path of the generation is the set's `compileClasspath` (for `test`, with the main classes); the Java sources of
+  the set are passed as a source path, so a `.jasync` file can use a `.java` class of the same project.
+- Up to date checks are Gradle's: sources, class path and Java sources are inputs. The output folder is emptied before each run,
+  so the output of a deleted source goes away. Errors fail the task with `file:line:col: error: JAxxxx: message`.
+- The plugin applies the `eclipse` plugin and registers its tasks as `eclipse.synchronizationTasks`, so that Buildship (the Gradle
+  import of the Java extension) runs them before it reads the source folders. **This was not run in VS Code.**
+- The VS Code extension recognizes a Gradle project (no `pom.xml`, a `build.gradle[.kts]`) and sends these generated folders to
+  the language server.
+
+The plugin depends on `javaasync:javaasync-compiler` and `javaasync:javaasync-smap`, which come from the local Maven
+repository until they are published (`./mvnw install -DskipTests` in the repository root). Tests: `cd javaasync-gradle-plugin
+&& ./gradlew test` runs Gradle TestKit builds of a small project (generation before compile, SMAP in the classes of main and
+test, up to date and regeneration, removal of a deleted source's output, the error report, a project without sources, the
+Eclipse synchronization tasks). Gradle 9.9.4 on JDK 25 was used; other Gradle versions were not tried.
+
+## Eclipse, VS Code and the generated test folder
+
+m2e makes `target/generated-sources/javaasync` a source folder when it runs `generate`, but it does not do so for the test
+folder of `generate-test` (observed with the Java extension 1.59.0). Add the folder with the build-helper plugin, as in
+[samples/vscode-sample/pom.xml](../samples/vscode-sample/pom.xml):
+
+```xml
+<plugin>
+    <groupId>org.codehaus.mojo</groupId>
+    <artifactId>build-helper-maven-plugin</artifactId>
+    <version>3.6.0</version>
+    <executions>
+        <execution>
+            <id>add-jasync-test-source</id>
+            <phase>generate-test-sources</phase>
+            <goals><goal>add-test-source</goal></goals>
+            <configuration>
+                <sources><source>${project.build.directory}/generated-test-sources/javaasync</source></sources>
+            </configuration>
+        </execution>
+    </executions>
+</plugin>
+```
+
+Maven itself does not need it (it registers the folder, and adding it twice does nothing).
