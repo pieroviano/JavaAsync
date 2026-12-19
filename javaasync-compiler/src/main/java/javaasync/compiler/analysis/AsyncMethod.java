@@ -24,18 +24,23 @@ import org.antlr.v4.runtime.tree.TerminalNode;
  * @param awaits         the {@code await} expressions of this body, in source order
  * @param cancellable    whether the method was declared {@code async(cancellable)}
  * @param awaitLoops     the {@code for (await T x : source)} loops of this body, in source order
+ * @param stream         whether the method returns {@code Flow.Publisher<T>}: then {@code resultType} is the item type
+ *                       {@code T}, {@code voidResult} is true, and the body emits items with {@code yield return}
+ * @param yieldReturns   the {@code yield return} statements of this body, in source order
  */
 public record AsyncMethod(ParserRuleContext declaration, List<Token> asyncModifiers, Token name,
                           ParserRuleContext parameters, String resultType, boolean voidResult,
                           ParserRuleContext body, List<JavaAsyncParser.StatementContext> returns,
                           List<JavaAsyncParser.AwaitExpressionContext> awaits, boolean cancellable,
-                          List<JavaAsyncParser.EnhancedForControlContext> awaitLoops) {
+                          List<JavaAsyncParser.EnhancedForControlContext> awaitLoops, boolean stream,
+                          List<JavaAsyncParser.YieldReturnContext> yieldReturns) {
 
     public AsyncMethod {
         asyncModifiers = List.copyOf(asyncModifiers);
         returns = List.copyOf(returns);
         awaits = List.copyOf(awaits);
         awaitLoops = List.copyOf(awaitLoops);
+        yieldReturns = List.copyOf(yieldReturns);
     }
 
     /**

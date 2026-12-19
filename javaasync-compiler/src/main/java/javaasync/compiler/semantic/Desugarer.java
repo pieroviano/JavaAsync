@@ -57,6 +57,10 @@ final class Desugarer {
                     }
                 }
 
+                public static <T> void emit(T item) {
+                    throw new UnsupportedOperationException();
+                }
+
                 public static <T> java.util.concurrent.CompletableFuture<T> result(T value) {
                     throw new UnsupportedOperationException();
                 }
@@ -214,6 +218,12 @@ final class Desugarer {
             map.replace(await.getStartIndex(), await.getStopIndex() + 1, "");
             map.insert(loop.expression().getStart().getStartIndex(), HELPER_CLASS + ".each(");
             map.insert(loop.expression().getStop().getStopIndex() + 1, ")");
+        }
+        // The item type is written as the type argument, so javac checks the item against the method's T.
+        for (JavaAsyncParser.YieldReturnContext y : m.yieldReturns()) {
+            map.replace(y.YIELD().getSymbol().getStartIndex(), y.RETURN().getSymbol().getStopIndex() + 1,
+                    HELPER_CLASS + ".<" + m.resultType() + ">emit(");
+            map.insert(y.expression().getStop().getStopIndex() + 1, ")");
         }
     }
 

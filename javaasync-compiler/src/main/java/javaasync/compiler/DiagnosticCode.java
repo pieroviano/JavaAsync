@@ -24,6 +24,8 @@ public enum DiagnosticCode {
     ASYNC_UNKNOWN_OPTION("JA1014"),
     CANCELLABLE_ON_LAMBDA("JA1015"),
     FOR_AWAIT_SOURCE("JA1016"),
+    YIELD_RETURN_OUTSIDE_STREAM("JA1017"),
+    CANCELLABLE_ON_STREAM("JA1018"),
 
     // JA9xxx: restrictions of the current implementation, to be lifted by later phases.
     // JA9002 and JA9003 were restrictions of the straight-line transformation; they are no longer reported.

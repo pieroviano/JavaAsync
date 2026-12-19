@@ -548,10 +548,17 @@ statement
     | BREAK identifier? ';'
     | CONTINUE identifier? ';'
     | YIELD expression ';'
+    | yieldReturn
     | SEMI
     | statementExpression = expression ';'
     | switchExpression ';'?
     | identifierLabel = identifier ':' statement
+    ;
+
+// JavaAsync: emits an item of an async Flow.Publisher<T> method. 'return' cannot start an expression, so this is
+// never the 'yield' of a switch expression.
+yieldReturn
+    : YIELD RETURN expression ';'
     ;
 
 catchClause

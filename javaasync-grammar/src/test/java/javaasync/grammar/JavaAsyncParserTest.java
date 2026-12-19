@@ -246,4 +246,20 @@ class JavaAsyncParserTest {
 
         assertTrue(p.find(AwaitExpressionContext.class).isEmpty());
     }
+
+    @Test
+    void parsesYieldReturnAsAStreamStatementNotAsASwitchYield() {
+        Parsing p = Parsing.parseClean(inClass("""
+                async java.util.concurrent.Flow.Publisher<Integer> m(int n) {
+                    yield return 1;
+                    for (int i = 0; i < n; i++) {
+                        yield return i + await f();
+                    }
+                    int k = switch (n) { case 1 -> 5; default -> { yield 6; } };
+                    return;
+                }
+                """));
+
+        assertEquals(2, p.find(JavaAsyncParser.YieldReturnContext.class).size());
+    }
 }

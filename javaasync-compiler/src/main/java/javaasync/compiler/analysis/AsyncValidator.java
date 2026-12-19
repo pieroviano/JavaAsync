@@ -34,6 +34,8 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     private static final Set<String> FUTURE_NAMES =
             Set.of("CompletableFuture", "java.util.concurrent.CompletableFuture",
                     "CompletionStage", "java.util.concurrent.CompletionStage");
+    private static final Set<String> PUBLISHER_NAMES =
+            Set.of("Flow.Publisher", "java.util.concurrent.Flow.Publisher");
     private static final Set<String> VOID_NAMES = Set.of("Void", "java.lang.Void");
 
     /** The result of validation: the async methods found, and any diagnostics. */
@@ -45,11 +47,12 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
                          ParserRuleContext parameters, ParserRuleContext body, String resultType,
                          boolean voidResult, List<JavaAsyncParser.StatementContext> returns,
                          List<JavaAsyncParser.AwaitExpressionContext> awaits, boolean cancellable,
-                         List<JavaAsyncParser.EnhancedForControlContext> awaitLoops) {
+                         List<JavaAsyncParser.EnhancedForControlContext> awaitLoops, boolean stream,
+                         List<JavaAsyncParser.YieldReturnContext> yieldReturns) {
 
         AsyncMethod build() {
             return new AsyncMethod(declaration, asyncModifiers, name, parameters, resultType, effectiveVoid(), body,
-                    returns, awaits, cancellable, awaitLoops);
+                    returns, awaits, cancellable, awaitLoops, stream, yieldReturns);
         }
 
         /**
@@ -121,7 +124,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         }
         checkReservedIdentifiers(ctx.lambdaParameters().getStart(), ctx.lambdaBody().getStop());
         Draft draft = new Draft(ctx, List.of(async), async, ctx.lambdaParameters(), ctx.lambdaBody(), null, false,
-                new ArrayList<>(), new ArrayList<>(), false, new ArrayList<>());
+                new ArrayList<>(), new ArrayList<>(), false, new ArrayList<>(), false, new ArrayList<>());
         methods.add(draft);
         methodsByBody.put(ctx.lambdaBody(), draft);
     }
@@ -130,6 +133,8 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     private final List<Draft> methods = new ArrayList<>();
     private final Map<ParserRuleContext, Draft> methodsByBody = new IdentityHashMap<>();
     private final List<Diagnostic> diagnostics = new ArrayList<>();
+    /** Bodies of async methods that were rejected: a {@code yield return} in them is not reported again. */
+    private final Set<ParserRuleContext> rejectedBodies = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
 
     private AsyncValidator(ParsedUnit unit) {
         this.unit = unit;
@@ -215,18 +220,33 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             error(DiagnosticCode.ASYNC_THROWS_CLAUSE, method.throwsKeyword().getSymbol(),
                     "an async method reports exceptions through its returned future and cannot declare 'throws'");
         }
+        JavaAsyncParser.TypeTypeContext item = itemType(method.returnType());
+        if (item != null) {
+            if (cancellable) {
+                error(DiagnosticCode.CANCELLABLE_ON_STREAM, asyncTokens.get(0),
+                        "an async method that returns a Flow.Publisher cannot be declared 'async(cancellable)': the"
+                                + " subscription's cancel() already stops it");
+            }
+            Draft draft = new Draft(member, asyncTokens, method.name(), method.parameters(), method.body(),
+                    sourceText(item), true, new ArrayList<>(), new ArrayList<>(), false, new ArrayList<>(), true,
+                    new ArrayList<>());
+            methods.add(draft);
+            methodsByBody.put(method.body(), draft);
+            return;
+        }
         JavaAsyncParser.TypeTypeContext result = futureResultType(method.returnType());
         if (result == null) {
+            rejectedBodies.add(method.body());
             error(DiagnosticCode.ASYNC_INVALID_RETURN_TYPE, method.returnType().getStart(),
                     "async method '" + method.name().getText()
-                            + "' must return CompletableFuture<T> or CompletionStage<T> with a non-wildcard type argument, found '"
-                            + sourceText(method.returnType()) + "'");
+                            + "' must return CompletableFuture<T>, CompletionStage<T> or Flow.Publisher<T> with a"
+                            + " non-wildcard type argument, found '" + sourceText(method.returnType()) + "'");
             return;
         }
         boolean voidResult = VOID_NAMES.contains(textWithout(result, JavaAsyncParser.AnnotationContext.class));
         Draft draft = new Draft(member, asyncTokens, method.name(), method.parameters(), method.body(),
                 sourceText(result), voidResult, new ArrayList<>(), new ArrayList<>(), cancellable,
-                new ArrayList<>());
+                new ArrayList<>(), false, new ArrayList<>());
         methods.add(draft);
         methodsByBody.put(method.body(), draft);
     }
@@ -276,7 +296,12 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             return; // the result type is inferred: javac checks the returns of a lambda
         }
         boolean hasValue = !ctx.expression().isEmpty();
-        if (method.voidResult() && hasValue) {
+        if (method.stream() && hasValue) {
+            error(DiagnosticCode.RETURN_VALUE_IN_VOID_ASYNC, ctx.RETURN().getSymbol(),
+                    "cannot return a value from async method '" + method.name().getText()
+                            + "', which returns a Flow.Publisher: emit an item with 'yield return e;', end the stream"
+                            + " with 'return;'");
+        } else if (method.voidResult() && hasValue) {
             error(DiagnosticCode.RETURN_VALUE_IN_VOID_ASYNC, ctx.RETURN().getSymbol(),
                     "cannot return a value from async method '" + method.name().getText()
                             + "', whose result type is Void");
@@ -284,6 +309,18 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             error(DiagnosticCode.RETURN_WITHOUT_VALUE, ctx.RETURN().getSymbol(),
                     "async method '" + method.name().getText() + "' must return a value of type "
                             + method.resultType());
+        }
+    }
+
+    @Override
+    public void enterYieldReturn(JavaAsyncParser.YieldReturnContext ctx) {
+        ParserRuleContext body = enclosingMethodBody(ctx);
+        Draft method = methodsByBody.get(body);
+        if (method != null && method.stream()) {
+            method.yieldReturns().add(ctx);
+        } else if (method != null || body == null || !rejectedBodies.contains(body)) {
+            error(DiagnosticCode.YIELD_RETURN_OUTSIDE_STREAM, ctx.YIELD().getSymbol(),
+                    "'yield return' can only be used in the body of an async method that returns Flow.Publisher<T>");
         }
     }
 
@@ -387,8 +424,40 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         return null;
     }
 
+    /**
+     * The {@code T} of a {@code Flow.Publisher<T>} return type, or null. The simple name {@code Publisher} counts
+     * only if the file imports {@code java.util.concurrent.Flow.Publisher}.
+     */
+    private JavaAsyncParser.TypeTypeContext itemType(TypeTypeOrVoidContext returnType) {
+        Set<String> names = PUBLISHER_NAMES;
+        if (importsPublisher()) {
+            names = Set.of("Flow.Publisher", "java.util.concurrent.Flow.Publisher", "Publisher");
+        }
+        return typeArgumentOf(returnType, names);
+    }
+
+    private boolean importsPublisher() {
+        for (JavaAsyncParser.ImportDeclarationContext i : unit.tree().importDeclaration()) {
+            if (i.STATIC() != null) {
+                continue;
+            }
+            String name = i.qualifiedName().getText();
+            boolean wildcard = i.getText().contains(".*");
+            if (!wildcard && name.equals("java.util.concurrent.Flow.Publisher")
+                    || wildcard && name.equals("java.util.concurrent.Flow")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** The {@code T} of a {@code CompletableFuture<T>} or {@code CompletionStage<T>} return type, or null if the type is anything else. */
     private static JavaAsyncParser.TypeTypeContext futureResultType(TypeTypeOrVoidContext returnType) {
+        return typeArgumentOf(returnType, FUTURE_NAMES);
+    }
+
+    private static JavaAsyncParser.TypeTypeContext typeArgumentOf(TypeTypeOrVoidContext returnType,
+                                                                  Set<String> typeNames) {
         JavaAsyncParser.TypeTypeContext type = returnType.typeType();
         if (type == null || type.classOrInterfaceType() == null || !type.LBRACK().isEmpty()) {
             return null;
@@ -398,7 +467,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
                 JavaAsyncParser.TypeArgumentsContext.class);
         List<JavaAsyncParser.TypeArgumentsContext> typeArguments = classType.typeArguments();
         ParseTree last = classType.getChild(classType.getChildCount() - 1);
-        if (!FUTURE_NAMES.contains(name) || typeArguments.size() != 1 || last != typeArguments.get(0)) {
+        if (!typeNames.contains(name) || typeArguments.size() != 1 || last != typeArguments.get(0)) {
             return null;
         }
         List<JavaAsyncParser.TypeArgumentContext> arguments = typeArguments.get(0).typeArgument();

@@ -1,0 +1,52 @@
+package examples.features;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Flow;
+import java.util.function.Function;
+
+/**
+ * An async method that returns a {@code Flow.Publisher<T>} produces an asynchronous stream: {@code yield return e;}
+ * emits an item, and {@code return;} or the end of the body ends the stream. The stream is cold. Each subscriber
+ * runs the body from the start, when it first requests an item. At a {@code yield return} the item is sent if the
+ * subscriber has asked for one; otherwise the body waits there until it does. After an item the body runs on to
+ * its next {@code yield return}. Cancelling the subscription stops the body at the {@code yield return} where it
+ * waits, and its {@code finally} blocks run.
+ */
+public class StreamProducers {
+
+    private final Function<String, CompletableFuture<String>> fetch;
+    private final StringBuilder log;
+
+    public StreamProducers(Function<String, CompletableFuture<String>> fetch, StringBuilder log) {
+        this.fetch = fetch;
+        this.log = log;
+    }
+
+    /** The numbers from {@code from} up to, but not including, {@code to}. */
+    public async Flow.Publisher<Integer> range(int from, int to) {
+        for (int i = from; i < to; i++) {
+            yield return i;
+        }
+    }
+
+    /** The body awaits too: each key is fetched only when the subscriber wants its value. */
+    public async Flow.Publisher<String> values(Iterable<String> keys) {
+        try {
+            for (String key : keys) {
+                log.append("fetch ").append(key).append('\n');
+                yield return await fetch.apply(key);
+            }
+        } finally {
+            log.append("closed\n");
+        }
+    }
+
+    /** A stream can be built from another: this one passes on the even items of {@code source}, doubled. */
+    public async Flow.Publisher<Integer> evensDoubled(Flow.Publisher<Integer> source) {
+        for (await Integer n : source) {
+            if (n % 2 == 0) {
+                yield return n * 2;
+            }
+        }
+    }
+}

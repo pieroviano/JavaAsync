@@ -859,4 +859,154 @@ class AsyncDiagnosticsTest {
                 async(cancellable) int field = 1;
                 """));
     }
+
+    // ------------------------------------------------------------------------------------------------------
+    // async Flow.Publisher<T> with yield return
+
+    @Test
+    void streamMethodsAreSupportedAndTypeChecked() {
+        assertEquals(List.of(), codes("""
+                async java.util.concurrent.Flow.Publisher<String> a(int n) {
+                    for (int i = 0; i < n; i++) {
+                        yield return g("a", "b") + i;
+                        yield return await f();
+                    }
+                    if (n > 5) { return; }
+                    int k = switch (n) { case 1 -> 5; default -> { yield 6; } };
+                    yield return "k" + k;
+                }
+                async <T> java.util.concurrent.Flow.Publisher<java.util.List<T>> b(T t) {
+                    yield return java.util.List.of(t);
+                }
+                async java.util.concurrent.Flow.Publisher<Number> c() {
+                    yield return 1;
+                    yield return 2.5;
+                }
+                async java.util.concurrent.Flow.Publisher<Void> d() { }
+                """));
+    }
+
+    @Test
+    void theSimpleNamePublisherNeedsTheImportOfFlowPublisher() {
+        assertEquals(List.of("JA1004 1 Publisher"), codes("""
+                async Publisher<String> m() { }
+                interface Publisher<T> { }
+                """));
+        assertEquals(List.of(), new JavaAsyncCompiler().compile(new SourceFile("Example.jasync", """
+                import java.util.concurrent.Flow.Publisher;
+                class Example {
+                    async Publisher<String> m() { yield return "x"; }
+                }
+                """)).diagnostics());
+        assertEquals(List.of(), new JavaAsyncCompiler().compile(new SourceFile("Example.jasync", """
+                import java.util.concurrent.Flow.*;
+                class Example {
+                    async Publisher<String> m() { yield return "x"; }
+                }
+                """)).diagnostics());
+    }
+
+    @Test
+    void returningAValueFromAStreamIsReported() {
+        assertEquals(List.of("JA1007 2 return"), codes("""
+                async java.util.concurrent.Flow.Publisher<String> m() {
+                    return "x";
+                }
+                """));
+        assertTrue(compile("""
+                async java.util.concurrent.Flow.Publisher<String> m() {
+                    return "x";
+                }
+                """).get(0).message().contains("yield return"));
+    }
+
+    @Test
+    void yieldReturnOutsideAStreamMethodIsReported() {
+        assertEquals(List.of("JA1017 2 yield"), codes("""
+                void m() {
+                    yield return 1;
+                }
+                """));
+        assertEquals(List.of("JA1017 2 yield"), codes("""
+                async CompletableFuture<Integer> m() {
+                    yield return 1;
+                    return 2;
+                }
+                """));
+        assertEquals(List.of("JA1017 3 yield"), codes("""
+                async java.util.concurrent.Flow.Publisher<Integer> m() {
+                    Runnable r = () -> {
+                        yield return 1;
+                    };
+                    yield return 2;
+                }
+                """));
+        assertEquals(List.of("JA1017 3 yield"), codes("""
+                async java.util.concurrent.Flow.Publisher<Integer> m() {
+                    java.util.function.Supplier<CompletableFuture<Integer>> s = async () -> {
+                        yield return 1;
+                        return 3;
+                    };
+                    yield return 2;
+                }
+                """));
+        assertEquals(List.of("JA1017 3 yield"), codes("""
+                async java.util.concurrent.Flow.Publisher<Integer> m() {
+                    Object o = new Object() {
+                        void inner() { yield return 1; }
+                    };
+                    yield return 2;
+                }
+                """));
+    }
+
+    @Test
+    void theItemMustFitTheTypeOfTheStream() {
+        List<Diagnostic> wrong = compile("""
+                async java.util.concurrent.Flow.Publisher<Integer> m() {
+                    yield return "text";
+                }
+                """);
+        assertEquals(1, wrong.size(), wrong.toString());
+        assertEquals("JA0002", wrong.get(0).code().id());
+        assertEquals(FIRST_MEMBER_LINE + 1, wrong.get(0).line());
+        assertTrue(wrong.get(0).message().contains("String cannot be converted to java.lang.Integer"), wrong.toString());
+        assertEquals(List.of("JA0002 3 yield"), codes("""
+                async java.util.concurrent.Flow.Publisher<Integer> m() {
+                    yield return 1;
+                    yield return await f();
+                }
+                """));
+    }
+
+    @Test
+    void aYieldReturnInsideASwitchExpressionIsAStreamStatementThatJavaRejects() {
+        List<String> codes = codes("""
+                async java.util.concurrent.Flow.Publisher<Integer> m(int n) {
+                    int k = switch (n) { default -> { yield return 1; } };
+                }
+                """);
+        assertEquals(1, codes.size(), codes.toString());
+        assertTrue(codes.get(0).startsWith("JA0002 2"), codes.toString());
+    }
+
+    @Test
+    void cancellableOnAStreamMethodIsReported() {
+        assertEquals(List.of("JA1018 1 async"), codes("""
+                async(cancellable) java.util.concurrent.Flow.Publisher<String> m() { yield return "x"; }
+                """));
+    }
+
+    @Test
+    void aPublisherOfAWildcardOrAnotherTypeIsNotAStream() {
+        assertEquals(List.of("JA1004 1 java"), codes("""
+                async java.util.concurrent.Flow.Publisher<?> m() { }
+                """));
+        assertEquals(List.of("JA1004 1 java"), codes("""
+                async java.util.concurrent.Flow.Publisher m() { }
+                """));
+        assertEquals(List.of("JA1004 1 java"), codes("""
+                async java.util.concurrent.Flow.Publisher<String>[] m() { return null; }
+                """));
+    }
 }

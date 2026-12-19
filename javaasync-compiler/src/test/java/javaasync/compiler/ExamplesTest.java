@@ -239,6 +239,102 @@ class ExamplesTest {
     }
 
     @Test
+    void producingAsynchronousStreams() throws Exception {
+        StringBuilder log = new StringBuilder();
+        java.util.function.Function<String, CompletableFuture<String>> fetch =
+                k -> CompletableFuture.supplyAsync(() -> k + k);
+        Object producers = create("examples.features.StreamProducers", fetch, log);
+
+        // A cold stream: nothing runs until the first request, and the body waits for demand at every item.
+        java.util.concurrent.Flow.Publisher<String> values = (java.util.concurrent.Flow.Publisher<String>) invoke(
+                producers, "values", List.of("a", "b", "c"));
+        assertEquals("", log.toString());
+        List<String> received = new java.util.concurrent.CopyOnWriteArrayList<>();
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        java.util.concurrent.Flow.Subscription[] subscription = new java.util.concurrent.Flow.Subscription[1];
+        values.subscribe(new java.util.concurrent.Flow.Subscriber<String>() {
+            @Override
+            public void onSubscribe(java.util.concurrent.Flow.Subscription s) {
+                subscription[0] = s;
+            }
+
+            @Override
+            public void onNext(String item) {
+                received.add(item);
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                done.completeExceptionally(t);
+            }
+
+            @Override
+            public void onComplete() {
+                done.complete(null);
+            }
+        });
+        assertEquals("", log.toString());
+        subscription[0].request(1);
+        for (int i = 0; i < 1000 && received.isEmpty(); i++) {
+            Thread.sleep(1);
+        }
+        assertEquals(List.of("aa"), received);
+        // After an item the body runs on to the next yield return, and waits there for a request.
+        for (int i = 0; i < 1000 && !log.toString().contains("fetch b"); i++) {
+            Thread.sleep(1);
+        }
+        Thread.sleep(50);
+        assertEquals("fetch a\nfetch b\n", log.toString(), "the body waits at the second yield return");
+        subscription[0].cancel();
+        for (int i = 0; i < 1000 && !log.toString().endsWith("closed\n"); i++) {
+            Thread.sleep(1);
+        }
+        assertEquals("fetch a\nfetch b\nclosed\n", log.toString(), "cancelling runs the finally block");
+        assertEquals(List.of("aa"), received, "the item that was waiting is not sent");
+        assertFalse(done.isDone(), "no completion after a cancel");
+
+        // Streams compose with for (await ...): the numbers 0..9, the even ones, doubled.
+        java.util.concurrent.Flow.Publisher<Integer> numbers = (java.util.concurrent.Flow.Publisher<Integer>) invoke(
+                producers, "range", 0, 10);
+        java.util.concurrent.Flow.Publisher<Integer> evens = (java.util.concurrent.Flow.Publisher<Integer>) invoke(
+                producers, "evensDoubled", numbers);
+        List<Integer> doubled = new java.util.concurrent.CopyOnWriteArrayList<>();
+        CompletableFuture<Void> finished = new CompletableFuture<>();
+        evens.subscribe(new java.util.concurrent.Flow.Subscriber<Integer>() {
+            @Override
+            public void onSubscribe(java.util.concurrent.Flow.Subscription s) {
+                s.request(Long.MAX_VALUE);
+            }
+
+            @Override
+            public void onNext(Integer item) {
+                doubled.add(item);
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                finished.completeExceptionally(t);
+            }
+
+            @Override
+            public void onComplete() {
+                finished.complete(null);
+            }
+        });
+        finished.get(10, TimeUnit.SECONDS);
+        assertEquals(List.of(0, 4, 8, 12, 16), doubled);
+    }
+
+    private static Object invoke(Object target, String method, Object... args) throws Exception {
+        for (Method m : target.getClass().getMethods()) {
+            if (m.getName().equals(method) && m.getParameterCount() == args.length) {
+                return m.invoke(target, args);
+            }
+        }
+        throw new NoSuchMethodException(method);
+    }
+
+    @Test
     void awaitInSwitches() throws Exception {
         Object s = create("examples.features.Switches");
         Class<?> status = loader().loadClass("examples.features.Switches$Status");

@@ -227,11 +227,15 @@ public final class StateMachineGenerator {
             if (result.type().isEmpty()) {
                 notDenotable(method.name(), "the result type of this async lambda");
             }
+        } else if (method.stream()) {
+            // The body of a stream is a Void body; its completion ends the stream.
+            this.resultType = "java.lang.Void";
+            this.voidResult = true;
         } else {
             this.resultType = method.resultType();
             this.voidResult = method.voidResult();
         }
-        this.stateIndent = baseIndentation() + INDENT.repeat(6);
+        this.stateIndent = baseIndentation() + INDENT.repeat(method.stream() ? 7 : 6);
     }
 
     /** The indentation of the line of a method declaration; of the line a lambda starts on. */
@@ -308,6 +312,9 @@ public final class StateMachineGenerator {
         for (JavaAsyncParser.EnhancedForControlContext loop : method.awaitLoops()) {
             awaitRanges.add(new int[] {loop.getStart().getTokenIndex(), loop.getStop().getTokenIndex()});
         }
+        for (JavaAsyncParser.YieldReturnContext y : method.yieldReturns()) {
+            awaitRanges.add(new int[] {y.getStart().getTokenIndex(), y.getStop().getTokenIndex()});
+        }
         collectTerminals(method.body());
         collectAssignedVariables();
         List<String> parameterNames = hoistParameters();
@@ -317,6 +324,9 @@ public final class StateMachineGenerator {
         registerAssignmentCopies();
         registerNestedLambdas();
 
+        if (method.stream()) {
+            declareEmitterClass(method.name().getLine());
+        }
         begin(label());
         if (method.expressionBody() != null) {
             expressionBody(method.expressionBody());
@@ -523,16 +533,22 @@ public final class StateMachineGenerator {
 
     private Body assemble(List<String> parameterNames) {
         String base = baseIndentation();
-        String i1 = base + INDENT;
+        String outer = base + INDENT;
+        String i1 = method.stream() ? outer + INDENT : outer;
         String i2 = i1 + INDENT;
         String i3 = i2 + INDENT;
         String i4 = i3 + INDENT;
         String i5 = i4 + INDENT;
         BodyLines b = new BodyLines();
         b.line("{");
-        b.line(i1 + "// JavaAsync: state machine for "
+        b.line(outer + "// JavaAsync: state machine for "
                 + (method.isLambda() ? "an async lambda" : "async method '" + method.name().getText() + "'")
                 + ". Variables used across 'await' are fields of $Frame.");
+        if (method.stream()) {
+            b.line(outer + "// The stream is cold: each subscriber runs the body, once it has requested an item.");
+            b.line(outer + "return $subscriber -> {");
+            b.line(i1 + "java.util.Objects.requireNonNull($subscriber, \"subscriber\");");
+        }
         for (int i = 0; i < constantDeclarations.size(); i++) {
             // A constant, or a local class, which is source text with the lines of the source it comes from.
             String[] lines = (i1 + constantDeclarations.get(i).replace(VERBATIM_LINE, "")).split("\r?\n", -1);
@@ -576,6 +592,10 @@ public final class StateMachineGenerator {
         }
         b.line(i1 + "final java.util.concurrent.CompletableFuture<" + resultType
                 + "> $result = new java.util.concurrent.CompletableFuture<>();");
+        if (method.stream()) {
+            b.line(i1 + "final $Emitter<" + method.resultType() + "> $out = new $Emitter<" + method.resultType()
+                    + ">($subscriber);");
+        }
         // Casting to an intersection with a parameterized bound is unchecked: the value was of that type.
         boolean unchecked = Stream.concat(casts.values().stream(), tempCasts.values().stream())
                 .anyMatch(c -> c.indexOf('<') >= 0);
@@ -634,8 +654,14 @@ public final class StateMachineGenerator {
         if (unchecked) {
             b.line(i1 + "$frame.$step = $run;");
         }
-        b.line(i1 + "$frame.$step.run();");
-        b.line(i1 + "return $result;");
+        if (method.stream()) {
+            b.line(i1 + "$result.whenComplete(($v, $e) -> $out.end($e));");
+            b.line(i1 + "$out.open($frame.$step);");
+            b.line(outer + "};");
+        } else {
+            b.line(i1 + "$frame.$step.run();");
+            b.line(i1 + "return $result;");
+        }
         // The last line continues the source line of the method's closing brace.
         b.add(base + '}', method.body().getStop().getLine());
         return new Body(b.text.toString(), b.sources);
@@ -717,6 +743,8 @@ public final class StateMachineGenerator {
             yieldStatement(s);
         } else if (s.ASSERT() != null) {
             assertStatement(s);
+        } else if (s.yieldReturn() != null) {
+            yieldReturnStatement(s.yieldReturn());
         } else if (s.RETURN() != null) {
             returnStatement(expr(s.expression(0)));
         } else if (s.THROW() != null) {
@@ -1306,9 +1334,16 @@ public final class StateMachineGenerator {
         begin(label());
     }
 
-    /** With {@code async(cancellable)}, a resumed body whose result was cancelled stops. */
+    /**
+     * With {@code async(cancellable)}, a resumed body whose result was cancelled stops; so does a resumed stream
+     * body whose subscription was cancelled.
+     */
     private void cancelCheck() {
-        if (method.cancellable()) {
+        if (method.stream()) {
+            gen("if ($out.stopped()) {\n"
+                    + INDENT + "throw new java.util.concurrent.CancellationException();\n"
+                    + "}");
+        } else if (method.cancellable()) {
             gen("if ($result.isCancelled()) {\n"
                     + INDENT + "throw new java.util.concurrent.CancellationException();\n"
                     + "}");
@@ -1323,7 +1358,7 @@ public final class StateMachineGenerator {
             return;
         }
         streamClassDeclared = true;
-        String i = baseIndentation() + INDENT;
+        String i = bodyIndentation();
         String[] lines = {
                 "/** The subscriber of a 'for (await ...)' loop: one item is requested at a time. */",
                 "final class $Stream<T> implements java.util.concurrent.Flow.Subscriber<T> {",
@@ -1472,6 +1507,214 @@ public final class StateMachineGenerator {
                 "    private void resume() {",
                 "        if (!gate.compareAndSet(false, true)) {",
                 "            step.run();",
+                "        }",
+                "    }",
+                "}"};
+        StringBuilder sb = new StringBuilder();
+        for (int n = 0; n < lines.length; n++) {
+            sb.append(n == 0 ? "" : "\n").append(lines[n].isEmpty() || n == 0 ? "" : i).append(lines[n]);
+        }
+        constantLines.add(line);
+        constantDeclarations.add(sb.toString());
+    }
+
+    private String itemField;
+
+    /**
+     * {@code yield return e;}: the item is passed to the subscriber if it has requested one, else the body waits for
+     * a request. The next state checks for a cancel, so that the finally blocks of the body run.
+     */
+    private void yieldReturnStatement(JavaAsyncParser.YieldReturnContext y) {
+        if (itemField == null) {
+            itemField = field("$item", method.resultType());
+        }
+        line(itemField + " = " + expr(y.expression()) + ";");
+        int resume = label();
+        gen("$frame.$state = " + resume + "; // yield return, line " + y.getStart().getLine());
+        gen("if ($out.emit(" + itemField + ")) {\n"
+                + INDENT + "continue $machine; // requested already: run the next state now\n"
+                + "}");
+        gen("return; // suspended: a request runs the next state");
+        terminated = true;
+        begin(resume);
+        gen(itemField + " = null;");
+        cancelCheck();
+    }
+
+    /** The indentation of the lines in the body of the generated method: one deeper for a stream. */
+    private String bodyIndentation() {
+        return baseIndentation() + (method.stream() ? INDENT + INDENT : INDENT);
+    }
+
+    private boolean emitterClassDeclared;
+
+    /** The subscription of a stream method, declared once in front of the frame. */
+    private void declareEmitterClass(int line) {
+        if (emitterClassDeclared) {
+            return;
+        }
+        emitterClassDeclared = true;
+        String i = bodyIndentation();
+        String[] lines = {
+                "/** The subscription of a stream: it holds the demand, and runs the body once there is some. */",
+                "final class $Emitter<T> implements java.util.concurrent.Flow.Subscription {",
+                "    private final java.util.concurrent.Flow.Subscriber<? super T> subscriber;",
+                "    private final java.util.concurrent.atomic.AtomicLong demand = new java.util.concurrent.atomic.AtomicLong();",
+                "    private final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();",
+                "    private final java.util.concurrent.atomic.AtomicBoolean parked = new java.util.concurrent.atomic.AtomicBoolean();",
+                "    private volatile boolean cancelled;",
+                "    private volatile java.lang.Throwable invalid;",
+                "    private volatile java.lang.Runnable step;",
+                "    private T pending;",
+                "",
+                "    $Emitter(java.util.concurrent.Flow.Subscriber<? super T> subscriber) {",
+                "        this.subscriber = subscriber;",
+                "    }",
+                "",
+                "    /** Gives the subscription to the subscriber; the body starts with its first request. */",
+                "    void open(java.lang.Runnable step) {",
+                "        this.step = step;",
+                "        subscriber.onSubscribe(this);",
+                "    }",
+                "",
+                "    /** Whether the subscription was cancelled, or a request was not valid: the body must stop. */",
+                "    boolean stopped() {",
+                "        return cancelled || invalid != null;",
+                "    }",
+                "",
+                "    @java.lang.Override",
+                "    public void request(long n) {",
+                "        if (n <= 0) {",
+                "            fail(new java.lang.IllegalArgumentException(\"non-positive subscription request: \" + n"
+                        + " + \" (Reactive Streams rule 3.9)\"));",
+                "            return;",
+                "        }",
+                "        if (stopped()) {",
+                "            return;",
+                "        }",
+                "        for (;;) {",
+                "            long d = demand.get();",
+                "            long sum = d + n;",
+                "            if (demand.compareAndSet(d, sum < 0 ? java.lang.Long.MAX_VALUE : sum)) {",
+                "                break;",
+                "            }",
+                "        }",
+                "        if (started.compareAndSet(false, true)) {",
+                "            step.run();",
+                "        } else if (parked.compareAndSet(true, false)) {",
+                "            resume();",
+                "        }",
+                "    }",
+                "",
+                "    @java.lang.Override",
+                "    public void cancel() {",
+                "        cancelled = true;",
+                "        if (!started.compareAndSet(false, true) && parked.compareAndSet(true, false)) {",
+                "            resume();",
+                "        }",
+                "    }",
+                "",
+                "    /** An invalid request ends the stream with an error, as a cancel stops the body. */",
+                "    private void fail(java.lang.Throwable error) {",
+                "        if (stopped()) {",
+                "            return;",
+                "        }",
+                "        invalid = error;",
+                "        if (started.compareAndSet(false, true)) {",
+                "            end(null);",
+                "        } else if (parked.compareAndSet(true, false)) {",
+                "            resume();",
+                "        }",
+                "    }",
+                "",
+                "    /** The body passes an item: true if it goes on, false if it waits for a request. */",
+                "    boolean emit(T item) {",
+                "        java.util.Objects.requireNonNull(item, \"yield return of null (Reactive Streams rule 2.13)\");",
+                "        if (stopped()) {",
+                "            return true;",
+                "        }",
+                "        if (takeDemand()) {",
+                "            next(item);",
+                "            return true;",
+                "        }",
+                "        pending = item;",
+                "        parked.set(true);",
+                "        if ((demand.get() > 0 || stopped()) && parked.compareAndSet(true, false)) {",
+                "            return release();",
+                "        }",
+                "        return false;",
+                "    }",
+                "",
+                "    /** Called by the one that took the item out of the park: passes it on if there is demand. */",
+                "    private boolean release() {",
+                "        for (;;) {",
+                "            if (stopped()) {",
+                "                pending = null;",
+                "                return true;",
+                "            }",
+                "            if (takeDemand()) {",
+                "                T item = pending;",
+                "                pending = null;",
+                "                next(item);",
+                "                return true;",
+                "            }",
+                "            // the demand was used by the body already: wait for the next request",
+                "            parked.set(true);",
+                "            if (demand.get() == 0 && !stopped() || !parked.compareAndSet(true, false)) {",
+                "                return false;",
+                "            }",
+                "        }",
+                "    }",
+                "",
+                "    private void resume() {",
+                "        boolean go;",
+                "        try {",
+                "            go = release();",
+                "        } catch (java.lang.Throwable thrown) {",
+                "            go = true; // the subscriber threw: it is cancelled, and the body stops",
+                "        }",
+                "        if (go) {",
+                "            step.run();",
+                "        }",
+                "    }",
+                "",
+                "    private boolean takeDemand() {",
+                "        for (;;) {",
+                "            long d = demand.get();",
+                "            if (d == 0) {",
+                "                return false;",
+                "            }",
+                "            if (d == java.lang.Long.MAX_VALUE || demand.compareAndSet(d, d - 1)) {",
+                "                return true;",
+                "            }",
+                "        }",
+                "    }",
+                "",
+                "    private void next(T item) {",
+                "        try {",
+                "            subscriber.onNext(item);",
+                "        } catch (java.lang.Throwable thrown) {",
+                "            cancelled = true; // a subscriber must not throw: its subscription is cancelled",
+                "            throw thrown;",
+                "        }",
+                "    }",
+                "",
+                "    /** The body has ended: the only signal after the items, none after a cancel. */",
+                "    void end(java.lang.Throwable error) {",
+                "        if (cancelled) {",
+                "            return;",
+                "        }",
+                "        try {",
+                "            java.lang.Throwable bad = invalid;",
+                "            if (bad != null) {",
+                "                subscriber.onError(bad);",
+                "            } else if (error != null) {",
+                "                subscriber.onError(error);",
+                "            } else {",
+                "                subscriber.onComplete();",
+                "            }",
+                "        } catch (java.lang.Throwable ignored) {",
+                "            // a subscriber must not throw",
                 "        }",
                 "    }",
                 "}"};
@@ -2298,11 +2541,7 @@ public final class StateMachineGenerator {
         }
         terminated = true;
         begin(resume);
-        if (method.cancellable()) {
-            gen("if ($result.isCancelled()) {\n"
-                    + INDENT + "throw new java.util.concurrent.CancellationException();\n"
-                    + "}");
-        }
+        cancelCheck();
         gen("if ($frame.$error != null) {\n"
                 + INDENT + "java.lang.Throwable $error = $frame.$error;\n"
                 + INDENT + "if ($error instanceof java.util.concurrent.CompletionException"
