@@ -19,7 +19,7 @@ The features and settings are listed in [vscode/README.md](../vscode/README.md);
    # JAVA_HOME = a JDK 25+; in the repository root
    ./mvnw install -DskipTests          # puts the Maven plugin the sample needs in ~/.m2
    cd vscode && npm ci && npm run package
-   code --install-extension dist/javaasync-0.3.0.vsix
+   code --install-extension dist/javaasync-0.4.0.vsix
    ```
 
    One VSIX works on every system: the language server is a Java jar inside it.
@@ -29,7 +29,7 @@ The features and settings are listed in [vscode/README.md](../vscode/README.md);
      the `build-helper-maven-plugin` `add-test-source` execution of the sample: m2e, the Maven importer of the Java
      extension, does not otherwise make `target/generated-test-sources/javaasync` a test source folder (see
      [Limitations](#limitations)).
-   - Gradle: `id 'dev.javaasync' version '0.3.0-SNAPSHOT'` (see [build-integration.md](build-integration.md#gradle)).
+   - Gradle: `id 'dev.javaasync' version '0.4.0-SNAPSHOT'` (see [build-integration.md](build-integration.md#gradle)).
    - No build tool: the extension offers to add the generated folder to `java.project.sourcePaths`.
 5. Open the folder. A sample to try is [samples/vscode-sample](../samples/vscode-sample/README.md).
 

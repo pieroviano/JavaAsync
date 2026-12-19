@@ -19,7 +19,7 @@ Gradle is not supported yet. Run the command-line tool from a Gradle task for no
 <plugin>
   <groupId>javaasync</groupId>
   <artifactId>javaasync-maven-plugin</artifactId>
-  <version>0.3.0-SNAPSHOT</version>
+  <version>0.4.0-SNAPSHOT</version>
   <executions>
     <execution>
       <goals>
@@ -121,7 +121,7 @@ of the Maven reactor) does for Gradle what the Maven plugin does:
 ```groovy
 plugins {
     id 'java'
-    id 'dev.javaasync' version '0.3.0-SNAPSHOT'
+    id 'dev.javaasync' version '0.4.0-SNAPSHOT'
 }
 ```
 

@@ -2,7 +2,7 @@
   "name": "javaasync",
   "displayName": "JavaAsync",
   "description": "async/await for Java: .jasync editing with diagnostics as you type, generated Java on save, and Java interop through the Java extension.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "javaasync",
   "private": true,
   "engines": {
