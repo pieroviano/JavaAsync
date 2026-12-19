@@ -226,7 +226,8 @@ class ServerTest {
                     CompletableFuture<Boolean> b() { return CompletableFuture.completedFuture(true); }
 
                     public async CompletableFuture<Void> m() {
-                        assert await b();
+                        class Local { }
+                        await b();
                     }
                 }
                 """;
@@ -235,7 +236,7 @@ class ServerTest {
         assertEquals(List.of(), diagnostics(), "the restrictions are known only after generating");
         h.save(uri);
         h.await("restriction", () -> !diagnostics().isEmpty());
-        assertEquals("JA9001", diagnostics().get(0).getCode().getLeft());
+        assertEquals("JA9004", diagnostics().get(0).getCode().getLeft());
         assertEquals(8, diagnostics().get(0).getRange().getStart().getLine());
         assertFalse(Files.exists(generatedJava()));
         h.change(uri, GOOD);
@@ -269,7 +270,8 @@ class ServerTest {
                 CompletableFuture<Boolean> b() { return CompletableFuture.completedFuture(true); }
 
                 public async CompletableFuture<Void> m() {
-                    assert await b();
+                    class Local { }
+                    await b();
                 }
             }
             """;
@@ -282,7 +284,7 @@ class ServerTest {
         h.open(raw, RESTRICTED);
         h.await("analysis", () -> h.client.latest.get(raw) != null);
         h.remote.generateAll().get(60, TimeUnit.SECONDS);
-        h.await("restriction", () -> h.client.latest.get(raw).stream().anyMatch(d -> "JA9001".equals(d.getCode().getLeft())));
+        h.await("restriction", () -> h.client.latest.get(raw).stream().anyMatch(d -> "JA9004".equals(d.getCode().getLeft())));
         h.change(raw, GOOD);
         h.await("cleared by the edit", () -> h.client.latest.get(raw).isEmpty());
     }

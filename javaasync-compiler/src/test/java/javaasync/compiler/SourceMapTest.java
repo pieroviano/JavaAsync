@@ -112,6 +112,33 @@ class SourceMapTest {
     }
 
     @Test
+    void switchExpressionArmsAndYieldsMapToTheirLines() {
+        String source = """
+                import java.util.concurrent.CompletableFuture;
+                class Example {
+                    CompletableFuture<String> f() { return CompletableFuture.completedFuture("x"); }
+                    async CompletableFuture<String> m(int k) {
+                        String s = switch (k) {
+                            case 1 -> await f();
+                            default -> {
+                                String t = await f();
+                                yield t + "!";
+                            }
+                        };
+                        assert await f() != null : "never";
+                        return s;
+                    }
+                }
+                """;
+        CompilationResult r = compile("Example.jasync", source);
+        assertWellFormed(r);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(8, map.sourceLine(generatedLine(r, "$frame.t = $frame.$await1;")));
+        assertEquals(9, map.sourceLine(generatedLine(r, "$frame.$t0 = $frame.t + \"!\";")));
+        assertEquals(12, map.sourceLine(generatedLine(r, "throw new java.lang.AssertionError(\"never\");")));
+    }
+
+    @Test
     void examplesAreFullyMappedAndKeepTheirLines() throws IOException {
         for (CompilationResult r : compileAll(examples()).values()) {
             assertWellFormed(r);

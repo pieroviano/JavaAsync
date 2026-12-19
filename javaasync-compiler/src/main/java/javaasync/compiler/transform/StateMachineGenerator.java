@@ -76,7 +76,7 @@ public final class StateMachineGenerator {
     private record Region(int handler) {
     }
 
-    private sealed interface Scope permits JumpScope, FinallyScope {
+    private sealed interface Scope permits JumpScope, FinallyScope, YieldScope {
     }
 
     /** A statement that {@code break} or {@code continue} can target; -1 for no continue target. */
@@ -84,6 +84,10 @@ public final class StateMachineGenerator {
     }
 
     private record FinallyScope(int k, int entry) implements Scope {
+    }
+
+    /** A lowered switch expression: {@code yield} stores its value in {@code temp} and jumps to {@code end}. */
+    private record YieldScope(ParserRuleContext target, String temp, int end) implements Scope {
     }
 
     /** A case of the state switch; more than one label when states without code were merged. */
@@ -134,6 +138,9 @@ public final class StateMachineGenerator {
     private int finallies;
     private int snapshots;
     private boolean usesHandlers;
+    private String assertionsField;
+    /** Pattern bindings of a switch label whose test is part of the text being rendered: the local that holds them. */
+    private final Map<Integer, String> activeBindings = new HashMap<>();
 
     private final List<State> states = new ArrayList<>();
     private final List<State> deferred = new ArrayList<>();
@@ -207,6 +214,7 @@ public final class StateMachineGenerator {
         collectAssignedVariables();
         List<String> parameterNames = hoistParameters();
         registerJumpRewrites();
+        registerYieldRewrites();
         registerBindingHoists();
 
         begin(label());
@@ -405,6 +413,8 @@ public final class StateMachineGenerator {
             } else if (s.THROW() != null) {
                 line(render(s));
                 terminated = true;
+            } else if (s.YIELD() != null) {
+                yieldStatement(s);
             } else if (s.SEMI() != null && s.getChildCount() == 1) {
                 return;
             } else {
@@ -428,6 +438,12 @@ public final class StateMachineGenerator {
             switchStatement(s);
         } else if (s.switchExpression() != null) {
             arrowSwitchStatement(s, s.switchExpression());
+        } else if (s.statementExpression instanceof JavaAsyncParser.ExpressionSwitchContext es) {
+            arrowSwitchStatement(s, es.switchExpression());
+        } else if (s.YIELD() != null) {
+            yieldStatement(s);
+        } else if (s.ASSERT() != null) {
+            assertStatement(s);
         } else if (s.RETURN() != null) {
             returnStatement(expr(s.expression(0)));
         } else if (s.THROW() != null) {
@@ -460,6 +476,7 @@ public final class StateMachineGenerator {
         }
         boolean mayNotComplete = s.blockLabel != null || s.ELSE() != null || s.WHILE() != null || s.DO() != null
                 || s.FOR() != null || s.TRY() != null || s.SWITCH() != null || s.switchExpression() != null
+                || s.statementExpression instanceof JavaAsyncParser.ExpressionSwitchContext
                 || s.SYNCHRONIZED() != null || s.identifierLabel != null;
         String statement = mayNotComplete ? "if (true) " + text : text;
         if (c.jumps.isEmpty()) {
@@ -737,35 +754,117 @@ public final class StateMachineGenerator {
         begin(end);
     }
 
+    // switch statements and expressions
+
+    /** One {@code case} of a switch, or the labels of one group of an old-style switch. */
+    private static final class Entry {
+        final int target;
+        final List<ExpressionContext> constants = new ArrayList<>();
+        final List<String> enumNames = new ArrayList<>();
+        /** A {@code PatternContext}, or the {@code SwitchLabelContext} of an old-style {@code case T v:}. */
+        final List<ParserRuleContext> patterns = new ArrayList<>();
+        ExpressionContext guard;
+        boolean hasNull;
+        boolean isDefault;
+
+        Entry(int target) {
+            this.target = target;
+        }
+
+        /** Pattern and null labels make a switch exhaustive and are tested in order, not by a Java switch. */
+        boolean enhanced() {
+            return hasNull || !patterns.isEmpty();
+        }
+    }
+
+    private static boolean isNullLiteral(ExpressionContext e) {
+        return e instanceof JavaAsyncParser.PrimaryExpressionContext p && p.primary().literal() != null
+                && p.primary().literal().NULL_LITERAL() != null;
+    }
+
+    private static Entry entry(List<JavaAsyncParser.SwitchLabelContext> labels, int target) {
+        Entry e = new Entry(target);
+        for (JavaAsyncParser.SwitchLabelContext l : labels) {
+            if (l.DEFAULT() != null) {
+                e.isDefault = true;
+            } else if (l.varName != null) {
+                e.patterns.add(l);
+            } else if (l.constantExpression != null) {
+                if (isNullLiteral(l.constantExpression)) {
+                    e.hasNull = true;
+                } else {
+                    e.constants.add(l.constantExpression);
+                }
+            } else if (l.enumConstantName != null) {
+                e.enumNames.add(l.enumConstantName.getText());
+            }
+        }
+        return e;
+    }
+
+    private static Entry entry(JavaAsyncParser.SwitchLabeledRuleContext r, int target) {
+        Entry e = new Entry(target);
+        if (r.CASE() == null) {
+            e.isDefault = true;
+        } else if (r.NULL_LITERAL() != null) {
+            e.hasNull = true;
+            e.isDefault = r.DEFAULT() != null;
+        } else if (!r.casePattern().isEmpty()) {
+            for (JavaAsyncParser.CasePatternContext p : r.casePattern()) {
+                e.patterns.add(p.pattern());
+            }
+            e.guard = r.guard() == null ? null : r.guard().expression();
+        } else if (r.expressionList() != null) {
+            for (ExpressionContext x : r.expressionList().expression()) {
+                if (isNullLiteral(x)) {
+                    e.hasNull = true;
+                } else {
+                    e.constants.add(x);
+                }
+            }
+        }
+        return e;
+    }
+
     private void switchStatement(StatementContext s) {
         String selector = expr(s.expression(0));
         int end = label();
-        StringBuilder dispatch = new StringBuilder("switch (" + selector + ") {\n");
-        boolean hasDefault = false;
+        List<JavaAsyncParser.SwitchBlockStatementGroupContext> groups = s.switchBlockStatementGroup();
         List<Integer> groupLabels = new ArrayList<>();
-        for (JavaAsyncParser.SwitchBlockStatementGroupContext g : s.switchBlockStatementGroup()) {
+        List<Entry> entries = new ArrayList<>();
+        for (JavaAsyncParser.SwitchBlockStatementGroupContext g : groups) {
             int group = label();
             groupLabels.add(group);
-            for (JavaAsyncParser.SwitchLabelContext l : g.switchLabel()) {
-                hasDefault |= switchLabel(dispatch, l);
-            }
-            dispatch.append(INDENT).append(INDENT).append(rawJump(group)).append('\n');
+            entries.add(entry(g.switchLabel(), group));
         }
         if (!s.switchLabel().isEmpty()) {
-            for (JavaAsyncParser.SwitchLabelContext l : s.switchLabel()) {
-                hasDefault |= switchLabel(dispatch, l);
-            }
-            dispatch.append(INDENT).append(INDENT).append(rawJump(end)).append('\n');
+            entries.add(entry(s.switchLabel(), end));
         }
-        dispatch.append('}');
-        gen(dispatch.toString());
-        if (hasDefault) {
-            terminated = true;
+        if (entries.stream().anyMatch(Entry::enhanced)) {
+            chainDispatch(s.expression(0), selector, entries);
         } else {
-            jump(end);
+            StringBuilder dispatch = new StringBuilder("switch (" + selector + ") {\n");
+            for (int i = 0; i < groups.size(); i++) {
+                for (JavaAsyncParser.SwitchLabelContext l : groups.get(i).switchLabel()) {
+                    dispatch.append(INDENT).append(render(l)).append(":\n");
+                }
+                dispatch.append(INDENT).append(INDENT).append(rawJump(groupLabels.get(i))).append('\n');
+            }
+            if (!s.switchLabel().isEmpty()) {
+                for (JavaAsyncParser.SwitchLabelContext l : s.switchLabel()) {
+                    dispatch.append(INDENT).append(render(l)).append(":\n");
+                }
+                dispatch.append(INDENT).append(INDENT).append(rawJump(end)).append('\n');
+            }
+            dispatch.append('}');
+            gen(dispatch.toString());
+            if (entries.stream().anyMatch(e -> e.isDefault)) {
+                terminated = true;
+            } else {
+                jump(end);
+            }
         }
         scopes.add(new JumpScope(s, end, -1));
-        List<JavaAsyncParser.SwitchBlockStatementGroupContext> groups = s.switchBlockStatementGroup();
         for (int i = 0; i < groups.size(); i++) {
             begin(groupLabels.get(i));
             blockStatements(groups.get(i).blockStatement());
@@ -774,55 +873,327 @@ public final class StateMachineGenerator {
         begin(end);
     }
 
-    /** Appends {@code case ...:}; returns whether it is {@code default}. */
-    private boolean switchLabel(StringBuilder dispatch, JavaAsyncParser.SwitchLabelContext l) {
-        if (l.varName != null) {
-            unsupported(l.getStart(), "a pattern label in a switch that contains 'await'");
-        }
-        dispatch.append(INDENT).append(render(l)).append(":\n");
-        return l.DEFAULT() != null;
+    private void arrowSwitchStatement(StatementContext s, JavaAsyncParser.SwitchExpressionContext sw) {
+        ruleSwitch(s, sw, null);
     }
 
-    private void arrowSwitchStatement(StatementContext s, JavaAsyncParser.SwitchExpressionContext sw) {
+    /** A switch expression with {@code await}: its value is kept in a temporary, which the lowered switch sets. */
+    private String switchExpression(JavaAsyncParser.ExpressionSwitchContext e) {
+        String temp = field("$t" + temps++, typeOf(e));
+        ruleSwitch(e, e.switchExpression(), temp);
+        return temp;
+    }
+
+    /**
+     * The rules of a switch of the {@code case ... ->} or {@code case ...:} form, as a statement
+     * ({@code temp == null}) or as an expression whose value is stored in {@code temp}.
+     */
+    private void ruleSwitch(ParserRuleContext owner, JavaAsyncParser.SwitchExpressionContext sw, String temp) {
+        boolean isExpression = temp != null;
         String selector = expr(sw.expression());
         int end = label();
-        StringBuilder dispatch = new StringBuilder("switch (" + selector + ") {\n");
-        boolean hasDefault = false;
+        List<JavaAsyncParser.SwitchLabeledRuleContext> rules = sw.switchLabeledRule();
         List<Integer> ruleLabels = new ArrayList<>();
-        for (JavaAsyncParser.SwitchLabeledRuleContext r : sw.switchLabeledRule()) {
+        List<Entry> entries = new ArrayList<>();
+        for (JavaAsyncParser.SwitchLabeledRuleContext r : rules) {
             int rule = label();
             ruleLabels.add(rule);
-            if (r.NULL_LITERAL() != null || !r.casePattern().isEmpty() || r.guard() != null) {
-                unsupported(r.getStart(), "a pattern or null label in a switch that contains 'await'");
-            }
-            if (r.CASE() != null) {
-                dispatch.append(INDENT).append("case ").append(r.expressionList() == null ? ""
-                        : render(r.expressionList())).append(":\n");
-            } else {
-                dispatch.append(INDENT).append("default:\n");
-                hasDefault = true;
-            }
-            dispatch.append(INDENT).append(INDENT).append(rawJump(rule)).append('\n');
+            entries.add(entry(r, rule));
         }
-        dispatch.append('}');
-        gen(dispatch.toString());
-        if (hasDefault) {
+        if (entries.stream().anyMatch(Entry::enhanced)) {
+            chainDispatch(sw.expression(), selector, entries);
+        } else if (isExpression) {
+            // A Java switch picks the state, so that javac adds what an exhaustive switch without default throws.
+            StringBuilder dispatch = new StringBuilder("$frame.$state = switch (" + selector + ") {\n");
+            for (int i = 0; i < rules.size(); i++) {
+                JavaAsyncParser.SwitchLabeledRuleContext r = rules.get(i);
+                dispatch.append(INDENT).append(r.CASE() == null ? "default" : "case " + render(r.expressionList()))
+                        .append(" -> ").append(ruleLabels.get(i)).append(";\n");
+            }
+            dispatch.append("};\ncontinue $machine;");
+            gen(dispatch.toString());
             terminated = true;
         } else {
-            jump(end);
+            StringBuilder dispatch = new StringBuilder("switch (" + selector + ") {\n");
+            for (int i = 0; i < rules.size(); i++) {
+                JavaAsyncParser.SwitchLabeledRuleContext r = rules.get(i);
+                if (r.CASE() != null) {
+                    dispatch.append(INDENT).append("case ").append(r.expressionList() == null ? ""
+                            : render(r.expressionList())).append(":\n");
+                } else {
+                    dispatch.append(INDENT).append("default:\n");
+                }
+                dispatch.append(INDENT).append(INDENT).append(rawJump(ruleLabels.get(i))).append('\n');
+            }
+            dispatch.append('}');
+            gen(dispatch.toString());
+            if (entries.stream().anyMatch(e -> e.isDefault)) {
+                terminated = true;
+            } else {
+                jump(end);
+            }
         }
-        scopes.add(new JumpScope(s, end, -1));
-        List<JavaAsyncParser.SwitchLabeledRuleContext> rules = sw.switchLabeledRule();
+        scopes.add(isExpression ? new YieldScope(owner, temp, end) : new JumpScope(owner, end, -1));
         for (int i = 0; i < rules.size(); i++) {
             JavaAsyncParser.SwitchLabeledRuleContext r = rules.get(i);
             begin(ruleLabels.get(i));
             JavaAsyncParser.SwitchRuleOutcomeContext outcome = r.switchRuleOutcome();
+            ExpressionContext value = isExpression ? armValue(r) : null;
+            if (value != null) {
+                int savedLine = sourceLine;
+                int savedEndLine = sourceEndLine;
+                sourceLine = r.getStart().getLine();
+                sourceEndLine = r.getStop().getLine();
+                try {
+                    line(temp + " = " + expr(value) + ";");
+                } finally {
+                    sourceLine = savedLine;
+                    sourceEndLine = savedEndLine;
+                }
+                jump(end);
+                continue;
+            }
             blockStatements(outcome.block() != null ? outcome.block().blockStatement() : outcome.blockStatement());
             if (r.ARROW() != null && !terminated) {
                 jump(end);
             }
         }
         scopes.remove(scopes.size() - 1);
+        begin(end);
+    }
+
+    /** The expression of a {@code case ... -> expression;} rule, whose value is the value of the switch expression. */
+    private static ExpressionContext armValue(JavaAsyncParser.SwitchLabeledRuleContext r) {
+        JavaAsyncParser.SwitchRuleOutcomeContext outcome = r.switchRuleOutcome();
+        if (r.ARROW() == null || outcome.block() != null || outcome.blockStatement().size() != 1) {
+            return null;
+        }
+        StatementContext st = outcome.blockStatement(0).statement();
+        return st == null ? null : st.statementExpression;
+    }
+
+    /**
+     * Tests the labels in order, on a copy of the selector: a Java switch cannot test a pattern whose guard or
+     * selector contains an await, and only the tests of a pattern switch have to follow Java's rules for null and
+     * for a selector that matches nothing.
+     */
+    private void chainDispatch(ExpressionContext selectorExpression, String selector, List<Entry> entries) {
+        Optional<String> type = rhsType(selectorExpression);
+        if (type.isEmpty()) {
+            notDenotable(selectorExpression.getStart(), "the type of the selector of this switch");
+        }
+        String selectorType = type.orElse("java.lang.Object");
+        String sel = field("$sel" + temps++, selectorType);
+        line(sel + " = " + selector + ";");
+        if (entries.stream().noneMatch(e -> e.hasNull)) {
+            gen("java.util.Objects.requireNonNull(" + sel + ");");
+        }
+        Entry fallback = null;
+        for (Entry e : entries) {
+            if (e.isDefault) {
+                fallback = e;
+                continue;
+            }
+            Map<Integer, String> bindings = new HashMap<>();
+            String test = entryTest(sel, selectorType, e, bindings);
+            if (test == null) {
+                continue;
+            }
+            if (e.guard != null && containsAwait(e.guard)) {
+                int next = label();
+                line("if (!(" + test + ")) { " + rawJump(next) + " }");
+                line("if (" + expr(e.guard) + ") { " + rawJump(e.target) + " }");
+                begin(next);
+                continue;
+            }
+            String condition = test;
+            if (e.guard != null) {
+                activeBindings.putAll(bindings);
+                try {
+                    condition = "(" + test + ") && (" + render(e.guard) + ")";
+                } finally {
+                    activeBindings.clear();
+                }
+            }
+            line("if (" + condition + ") { " + rawJump(e.target) + " }");
+        }
+        if (fallback != null) {
+            jump(fallback.target);
+        } else {
+            // A switch that tests patterns or null is exhaustive, so this is reached only if the classes changed.
+            gen("throw new java.lang.MatchException(null, null);");
+            terminated = true;
+        }
+    }
+
+    private String entryTest(String sel, String selectorType, Entry e, Map<Integer, String> bindings) {
+        List<String> tests = new ArrayList<>();
+        if (e.hasNull) {
+            tests.add(sel + " == null");
+        }
+        for (ExpressionContext c : e.constants) {
+            if (selectorType.equals("java.lang.String")) {
+                tests.add("(" + render(c) + ").equals(" + sel + ")");
+            } else if (isEnumName(c)) {
+                tests.add(sel + " == " + selectorType + "." + c.getText());
+            } else {
+                tests.add(sel + " == (" + render(c) + ")");
+            }
+        }
+        for (String n : e.enumNames) {
+            tests.add(sel + " == " + selectorType + "." + n);
+        }
+        for (ParserRuleContext p : e.patterns) {
+            tests.add(patternTest(sel, p, bindings));
+        }
+        if (tests.isEmpty()) {
+            return null;
+        }
+        return tests.size() == 1 ? tests.get(0) : "(" + String.join(") || (", tests) + ")";
+    }
+
+    /** A bare name in a case label: an enum constant, not a variable or a constant of another kind. */
+    private boolean isEnumName(ExpressionContext c) {
+        return c instanceof JavaAsyncParser.PrimaryExpressionContext p && p.primary().identifier() != null
+                && model.reference(p.primary().identifier().getStart()) == null && !model.isConstantName(c)
+                && !model.isTypeName(c);
+    }
+
+    /**
+     * {@code sel instanceof PATTERN} where each variable of the pattern is a local that is copied to the frame field
+     * of the variable: the variables of a switch label live across the states of the case.
+     */
+    private String patternTest(String sel, ParserRuleContext pattern, Map<Integer, String> bindings) {
+        List<Token> names = new ArrayList<>();
+        int start;
+        int stop;
+        if (pattern instanceof JavaAsyncParser.SwitchLabelContext l) {
+            names.add(l.varName.getStart());
+            start = l.typeType().getStart().getTokenIndex();
+            stop = l.varName.getStop().getTokenIndex();
+        } else {
+            collectBindingNames((JavaAsyncParser.PatternContext) pattern, names);
+            start = pattern.getStart().getTokenIndex();
+            stop = pattern.getStop().getTokenIndex();
+        }
+        Map<Integer, String> locals = new HashMap<>();
+        StringBuilder checks = new StringBuilder();
+        for (Token name : names) {
+            String local = name.getText() + "$b" + snapshots++;
+            String field = hoist(name, null);
+            Variable v = model.declaration(name);
+            String type = hoistedTypes.get(v.id());
+            locals.put(name.getTokenIndex(), local);
+            bindings.put(v.id(), local);
+            // A NaN is not equal to itself, so a floating-point component is not compared.
+            boolean floating = "double".equals(type) || "float".equals(type);
+            checks.append(" && ").append(floating ? "((" + field + " = " + local + ") == " + local + " || true)"
+                    : "((" + field + " = " + local + ") == " + local + ")");
+        }
+        StringBuilder text = new StringBuilder();
+        for (int i = start; i <= stop; i++) {
+            text.append(locals.getOrDefault(i, tokens.get(i).getText()));
+        }
+        return "(" + sel + " instanceof " + text + checks + ")";
+    }
+
+    private static void collectBindingNames(JavaAsyncParser.PatternContext p, List<Token> names) {
+        if (p.variableDeclarators() != null) {
+            names.add(p.variableDeclarators().variableDeclarator(0).variableDeclaratorId().identifier().getStart());
+        }
+        if (p.componentPatternList() != null) {
+            for (JavaAsyncParser.ComponentPatternContext c : p.componentPatternList().componentPattern()) {
+                collectBindingNames(c.pattern(), names);
+            }
+        }
+    }
+
+    // yield and assert
+
+    /** The switch expression that a {@code yield} leaves, or null. */
+    private static ParserRuleContext yieldTarget(StatementContext y) {
+        for (ParserRuleContext c = y.getParent(); c != null; c = c.getParent()) {
+            if (c instanceof JavaAsyncParser.LambdaBodyContext || c instanceof JavaAsyncParser.ClassBodyContext) {
+                return null;
+            }
+            if (c instanceof JavaAsyncParser.ExpressionSwitchContext sw && isSwitchExpression(sw)) {
+                return sw;
+            }
+        }
+        return null;
+    }
+
+    /** A switch in statement position, such as {@code switch (x) { case 1 -> f(); };}, is a statement. */
+    private static boolean isSwitchExpression(JavaAsyncParser.ExpressionSwitchContext sw) {
+        if (!(sw.getParent() instanceof StatementContext st) || st.statementExpression != sw) {
+            return true;
+        }
+        return st.getParent() instanceof BlockStatementContext b
+                && b.getParent() instanceof JavaAsyncParser.SwitchRuleOutcomeContext o
+                && o.getParent() instanceof JavaAsyncParser.SwitchLabeledRuleContext r
+                && r.ARROW() != null && o.block() == null && o.blockStatement().size() == 1
+                && r.getParent() instanceof JavaAsyncParser.SwitchExpressionContext outer
+                && outer.getParent() instanceof JavaAsyncParser.ExpressionSwitchContext e && isSwitchExpression(e);
+    }
+
+    private int yieldScopeIndex(ParserRuleContext target) {
+        for (int i = scopes.size() - 1; i >= 0; i--) {
+            if (scopes.get(i) instanceof YieldScope y && y.target() == target) {
+                return i;
+            }
+        }
+        throw new IllegalStateException("yield outside a lowered switch expression");
+    }
+
+    private List<FinallyScope> finalliesAbove(int index) {
+        List<FinallyScope> crossed = new ArrayList<>();
+        for (int k = scopes.size() - 1; k > index; k--) {
+            if (scopes.get(k) instanceof FinallyScope f) {
+                crossed.add(f);
+            }
+        }
+        return crossed;
+    }
+
+    private void yieldStatement(StatementContext s) {
+        int index = yieldScopeIndex(yieldTarget(s));
+        YieldScope y = (YieldScope) scopes.get(index);
+        line(y.temp() + " = " + expr(s.expression(0)) + ";");
+        gen(routedJump(finalliesAbove(index), y.end()));
+        terminated = true;
+    }
+
+    /** {@code yield} in copied code: sets the value of the lowered switch expression and leaves it. */
+    private void registerYieldRewrites() {
+        forEachStatement(method.body(), s -> {
+            ParserRuleContext target = s.YIELD() == null ? null : yieldTarget(s);
+            if (target != null && containsAwait(target)) {
+                addReplacement(s, false, () -> {
+                    int index = yieldScopeIndex(target);
+                    YieldScope y = (YieldScope) scopes.get(index);
+                    return "{ " + y.temp() + " = " + render(s.expression(0)) + "; "
+                            + copiedJump(s, routedJump(finalliesAbove(index), y.end())) + " }";
+                });
+            }
+        });
+    }
+
+    /**
+     * {@code assert c : m;} evaluates {@code c} and {@code m} only if assertions are enabled for the class. That is
+     * read with {@code assert flag = true;}, then the assertion is an {@code if}.
+     */
+    private void assertStatement(StatementContext s) {
+        if (assertionsField == null) {
+            assertionsField = field("$assertions", "boolean");
+        }
+        int end = label();
+        gen(assertionsField + " = false;");
+        gen("assert " + assertionsField + " = true;");
+        gen("if (!" + assertionsField + ") { " + rawJump(end) + " }");
+        line("if (" + expr(s.expression(0)) + ") { " + rawJump(end) + " }");
+        String detail = s.expression().size() > 1 ? expr(s.expression(1)) : "";
+        line("throw new java.lang.AssertionError(" + detail + ");");
+        terminated = true;
         begin(end);
     }
 
@@ -1039,7 +1410,8 @@ public final class StateMachineGenerator {
                         return loop;
                     }
                 } else if (st.FOR() != null || st.WHILE() != null || st.DO() != null
-                        || (isBreak && (st.SWITCH() != null || st.switchExpression() != null))) {
+                        || (isBreak && (st.SWITCH() != null || st.switchExpression() != null
+                                || st.statementExpression instanceof JavaAsyncParser.ExpressionSwitchContext))) {
                     return st;
                 }
             }
@@ -1070,9 +1442,8 @@ public final class StateMachineGenerator {
                 return assignment(b, op);
             }
         }
-        if (e instanceof JavaAsyncParser.ExpressionSwitchContext) {
-            unsupported(firstAwait(e), "'await' inside a switch expression");
-            return render(e);
+        if (e instanceof JavaAsyncParser.ExpressionSwitchContext sw) {
+            return switchExpression(sw);
         }
         return lowerOperands(e);
     }
@@ -1780,6 +2151,9 @@ public final class StateMachineGenerator {
         }
         // A lambda or anonymous class captures the current value, as it would capture the local variable.
         String inner = renderRoot == null ? null : renderRoot.bindings.get(v.id());
+        if (inner == null && renderRoot != null) {
+            inner = activeBindings.get(v.id());
+        }
         if (inner == null && renderRoot != null) {
             inner = renderRoot.snapshot(node, v, field);
         }

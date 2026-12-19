@@ -49,19 +49,20 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void awaitInSwitchExpressionsAndAssertIsNotSupportedYet() {
-        assertEquals(List.of("JA9001 2 await", "JA9001 3 await"), codes("""
+    void awaitInSwitchExpressionsYieldAndAssertIsSupported() {
+        assertEquals(List.of(), codes("""
                 async CompletableFuture<Void> m() {
                     String s = switch (1) { default -> await f(); };
-                    assert await b();
+                    int i = switch (await f()) { case "x": yield 1; default: yield await b() ? 2 : 3; };
+                    assert await b() : await f();
                 }
                 """));
     }
 
     @Test
-    void patternsAcrossAwaitAreNotSupportedYet() {
+    void recordPatternVariablesAcrossAwaitAreNotSupportedYet() {
         assumeTrue(Runtime.version().feature() >= 21, "pattern switches and record patterns need Java 21");
-        assertEquals(List.of("JA9001 4 case", "JA9006 9 s"), codes("""
+        assertEquals(List.of("JA9006 9 s"), codes("""
                 record P(String s) { }
                 async CompletableFuture<String> m(Object o) {
                     switch (o) {

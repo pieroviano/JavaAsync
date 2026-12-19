@@ -983,7 +983,7 @@ class EquivalenceTest {
         asyncClass = async;
     }
 
-    private static final String REF = """
+    static final String REF = """
             package t;
 
             import java.util.concurrent.CancellationException;
@@ -1034,7 +1034,7 @@ class EquivalenceTest {
         return w.getText();
     }
 
-    private static String outcome(Class<?> type, String scenario, boolean delayed) throws Exception {
+    static String outcome(Class<?> type, String scenario, boolean delayed) throws Exception {
         Object instance = type.getConstructor().newInstance();
         type.getField("delayed").setBoolean(instance, delayed);
         Method method = type.getMethod(scenario);
