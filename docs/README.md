@@ -17,7 +17,7 @@ installation and a first example.
   - [which thread runs the code after `await`](interop.md#threads-where-code-after-await-runs);
   - [cancellation](interop.md#cancellation).
 
-  Each section has a runnable example in [examples/interop](../examples/interop).
+  Each section has a runnable example in [examples/interop](https://github.com/pieroviano/JavaAsync/tree/main/examples/interop).
 
 ## Building
 
@@ -33,9 +33,9 @@ installation and a first example.
   - [tests written in `.jasync`](vscode.md#tests-written-in-jasync);
   - [debugging](vscode.md#debugging);
   - [limitations](vscode.md#limitations).
-- [Extension README](../vscode/README.md): the extension's features and settings.
+- [Extension README](https://github.com/pieroviano/JavaAsync/blob/main/vscode/README.md): the extension's features and settings.
 
 ## Examples
 
-- [examples/milestone1](../examples/milestone1): a first async method and its generated Java.
-- [examples/interop](../examples/interop): the examples of [interop.md](interop.md).
+- [examples/milestone1](https://github.com/pieroviano/JavaAsync/tree/main/examples/milestone1): a first async method and its generated Java.
+- [examples/interop](https://github.com/pieroviano/JavaAsync/tree/main/examples/interop): the examples of [interop.md](interop.md).
