@@ -436,8 +436,9 @@ public async(cancellable) CompletableFuture<Report> build(List<Part> parts) { ..
 
 ## 9. Not in this version
 
-Other return types than `CompletableFuture<T>`, `CompletionStage<T>` and `Flow.Publisher<T>`, and a virtual-thread backend. Consuming a stream is `for (await T x : source)` (section 4b),
-producing one is `yield return` (section 4c).
+Other return types than `CompletableFuture<T>`, `CompletionStage<T>` and `Flow.Publisher<T>`, and a virtual-thread
+backend. Consuming a stream is `for (await T x : source)` (section 4b), producing one is `yield return` in a method
+(section 4c) or a lambda (section 4d).
 Continuations that switch executors are written with `await e on x`
 (section 5).
 

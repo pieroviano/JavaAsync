@@ -19,14 +19,14 @@ generated code for the [first example](examples/milestone1/Example.jasync) is in
 
 ## Status
 
-Version 0.4.0 is in development; 0.1.0 is the latest release. See the
+Version 0.5.0 is in development; 0.1.0 is the latest release. See the
 [language specification](docs/language-spec.md) and the [interop guide](docs/interop.md).
 
 | Works | Not yet |
 |---|---|
-| `await` in any expression, preserving Java's evaluation order, and in `if`, loops, `switch` statements and expressions (also with patterns and `case null`), `yield`, `assert`, labeled blocks, `try`/`catch`/`finally` and try-with-resources | Async lambdas that produce streams |
-| Async lambdas (`async x -> ...`), and async methods in local and anonymous classes | `async(cancellable)` on lambdas |
-| Asynchronous streams on `Flow.Publisher`: `for (await T x : source)` consumes one, an `async Flow.Publisher<T>` method with `yield return` produces one | A virtual-thread backend |
+| `await` in any expression, preserving Java's evaluation order, and in `if`, loops, `switch` statements and expressions (also with patterns and `case null`), `yield`, `assert`, labeled blocks, `try`/`catch`/`finally` and try-with-resources | A virtual-thread backend (not planned: plain virtual threads already suit blocking code) |
+| Async lambdas (`async x -> ...`), also producing streams or marked `async(cancellable)`, and async methods in local and anonymous classes | |
+| Asynchronous streams on `Flow.Publisher`: `for (await T x : source)` consumes one, an `async Flow.Publisher<T>` method or lambda with `yield return` produces one | |
 | `await e on executor`, which resumes the method on that executor | |
 | `async(cancellable)`: an `await` after the method's future was cancelled throws `CancellationException` ([details](docs/interop.md#cancellation)) | |
 | `CompletableFuture<T>`, `CompletionStage<T>` or `Flow.Publisher<T>` as the return type | |

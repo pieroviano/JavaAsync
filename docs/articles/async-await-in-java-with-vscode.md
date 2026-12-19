@@ -145,6 +145,7 @@ public async Flow.Publisher<Invoice> overdue(Flow.Publisher<Order> orders) {
 
 The stream is cold: each subscriber runs the body from the start. The body waits at `yield return` until the
 subscriber asks for more, and cancelling the subscription stops it there, running its `finally` blocks.
+An async lambda whose target returns a `Flow.Publisher` works the same way.
 
 ## What the compiler generates
 
@@ -382,16 +383,16 @@ A reasonable rule of thumb:
 
 JavaAsync is young and says so:
 
-- **Version 0.4.0** is in development:
+- **Version 0.5.0** is in development:
   - the VS Code extension, the Maven and Gradle plugins, and source-level debugging;
-  - async lambdas, and async methods in local and anonymous classes;
+  - async lambdas, also producing streams or marked `async(cancellable)`, and async methods in local and anonymous
+    classes;
   - `await` in switch expressions, `yield` and `assert`, and in pattern switches;
   - `await … on executor`, and `async(cancellable)`;
   - asynchronous streams on `Flow.Publisher`, with `for (await …)` and `yield return`;
   - `CompletionStage<T>` and `Flow.Publisher<T>` as return types.
-- **Not supported yet:**
-  - async lambdas that produce streams;
-  - `async(cancellable)` on lambdas.
+- **Not planned:** a virtual-thread backend that would turn `await` into a blocking wait. Plain virtual threads
+  already serve blocking code well, as the section above argues.
 - **Rejected on purpose:** a few uses of anonymous classes and intersection types kept across an `await`. They
   can't be translated without changing their meaning, so the compiler reports them with the reason.
 
