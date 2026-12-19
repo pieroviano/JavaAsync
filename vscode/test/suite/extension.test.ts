@@ -12,6 +12,16 @@ const greeter = vscode.Uri.file(path.join(workspace, 'src', 'main', 'jasync', 'd
 const main = vscode.Uri.file(path.join(workspace, 'src', 'main', 'java', 'demo', 'Main.java'));
 const generated = vscode.Uri.file(path.join(workspace, 'target', 'generated-sources', 'javaasync', 'demo', 'Greeter.java')).fsPath;
 
+/** When each path from `root` down to `file` was created, relative to `root`: tells whether folders appeared at once. */
+function creationTimes(root: string, file: string): string {
+  const parts = path.relative(root, file).split(path.sep);
+  const paths = parts.map((_, i) => path.join(root, ...parts.slice(0, i)));
+  paths.push(file);
+  const times = paths.map((p) => (fs.existsSync(p) ? fs.statSync(p).birthtimeMs : NaN));
+  const first = times[0];
+  return paths.map((p, i) => `${path.basename(p)}=${Math.round(times[i] - first)}`).join(' ');
+}
+
 /** True when the active editor shows `uri` with the cursor on a line containing `text`. */
 function activeLineIn(uri: vscode.Uri, text: string): boolean {
   const active = vscode.window.activeTextEditor;
@@ -211,6 +221,7 @@ describe('JavaAsync extension', function () {
       await waitFor('Main.java to break', () => errors(main).find((d) => d.message.includes('greetAsync')), 120000, () =>
         'generated file renamed: ' + (fs.existsSync(generated) && fs.readFileSync(generated, 'utf8').includes('greetLater')) +
         ', file events seen by VS Code: ' + JSON.stringify(seen) +
+        ', created (ms since the first): ' + creationTimes(path.join(workspace, 'target'), generated) +
         ', Main.java diagnostics: ' + JSON.stringify(vscode.languages.getDiagnostics(main).map((d) => d.message)));
     } finally {
       watcher.dispose();

@@ -142,8 +142,34 @@ final class Generator {
         if (Files.isRegularFile(file) && java.util.Arrays.equals(Files.readAllBytes(file), bytes)) {
             return;
         }
-        Files.createDirectories(file.getParent());
+        createFolders(file.getParent());
         Files.write(file, bytes);
+    }
+
+    /**
+     * VS Code's file watcher on Linux misses folders created in quick succession, and with them every file inside,
+     * so the Java extension (which runs this plugin on import) would not see the generated Java. New folders are
+     * created one at a time, with a pause after each, as the language server does ({@code GeneratedFiles}).
+     */
+    private static final long FOLDER_PAUSE_MILLIS =
+            System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux") ? 250 : 0;
+
+    private static void createFolders(Path dir) throws IOException {
+        java.util.ArrayDeque<Path> missing = new java.util.ArrayDeque<>();
+        for (Path d = dir.toAbsolutePath(); d != null && !Files.isDirectory(d); d = d.getParent()) {
+            missing.push(d);
+        }
+        for (Path d : missing) {
+            Files.createDirectories(d);
+            if (FOLDER_PAUSE_MILLIS > 0) {
+                try {
+                    Thread.sleep(FOLDER_PAUSE_MILLIS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted while creating " + d, e);
+                }
+            }
+        }
     }
 
     private static void prune(Path dir, Path root) throws IOException {
