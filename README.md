@@ -33,8 +33,8 @@ Version 0.3.0 is in development; 0.1.0 is the latest release. See the
 | Files without async methods are copied unchanged, byte for byte | |
 | A Maven plugin, a Gradle plugin and a VS Code extension, with breakpoints in `.jasync` files ([guide](docs/vscode.md)) | |
 
-The few constructs that cannot be transformed without changing their meaning are reported as errors (`JA9004`,
-`JA9005` and `JA9007`; see
+The rare constructs that cannot be transformed without changing their meaning are reported as errors (`JA9004` and
+`JA9005`, each with its reason; see
 [the specification, section 11](docs/language-spec.md#11-current-implementation-state-machines)).
 They are never miscompiled.
 

@@ -137,9 +137,14 @@ Function<String, CompletableFuture<String>> page = new Function<>() {
 ```
 
 The class captures the variables of the body around it as Java requires (they are effectively final).
-A local class declared in a block that has an `await` is moved before the state machine's frame, so it can use
-constants, the parameters and the fields and methods of the enclosing class, but not a local variable that the
-method keeps across an `await`; write it as a member of the enclosing class or pass the variable to its constructor.
+A local class declared in a block that has an `await` is moved before the state machine's frame. It can use
+constants, the parameters and the fields and methods of the enclosing class, and also the local variables that the
+method keeps across an `await`: an instance copies their values when it is created, as in Java, so instances created
+in different iterations of a loop keep their own values
+([`LocalTypes.jasync`](../examples/features/LocalTypes.jasync)). Two cases are reported (`JA9004`): such a class that
+extends another class, and one that is named inside a lambda or another class (an instance there would copy the value
+the frame holds when it runs, not the one the lambda captured); write those as members of the enclosing class.
+Local classes whose names clash with another local class or type of the method are renamed in the generated code.
 
 ## Cancellation
 

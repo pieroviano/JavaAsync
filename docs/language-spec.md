@@ -363,15 +363,32 @@ by name.
   its uses are.
 - **Local classes.** A local class, record, enum or interface declared in a block that is lowered
   cannot stay there, because the states are separate blocks. Its declaration is moved before the frame, in the
-  order of the source and after the constants, under the name it has in the source, where the
-  frame's fields and every state can use it. The frame holds a variable of that type as it does any other.
-  Because it is declared there, it can use what is in scope there: fields and methods of the
-  class, constants (`K$k`), the parameters of the method or lambda, and, in an async lambda, the
-  variables of the body around it (read through the copies of that body). It is not given a name of its own
-  that differs from the source: two local classes of one async body with the same name, which the move would
-  put in one scope, are rejected (JA9004), and so is a local class whose name is also the name of another type that
-  the same body uses (a member class, an import): the move would make the name mean the local class everywhere in
-  the body. A local class declared in a block without `await` stays where it is.
+  order of the source and after the constants, where the frame's fields and every state can use it. The frame holds
+  a variable of that type as it does any other. Because it is declared there, it can use what is in scope there:
+  fields and methods of the class, constants (`K$k`), the parameters of the method or lambda, and, in an async lambda,
+  the variables of the body around it (read through the copies of that body). A local class declared in a block
+  without `await` stays where it is.
+  - **Variables that the frame keeps.** A local class may use them too. Such a class gets a blank `final` field
+    for each variable, with the name `x$fN`, and an instance initializer, placed first in the class body, that fills
+    it from the frame when an instance is created. The frame does not exist where the class is declared, so the
+    initializer reads the variable through an `AtomicReference<Supplier<T>>` (`x$gN`) declared before the class,
+    which is set to read the frame field as soon as the frame is created. Java too copies the value at the
+    creation of the instance, so instances created in different iterations of a loop keep the values of their own
+    iteration. The initializer runs once per instance, for every constructor, also those that begin with
+    `this(...)`. Reflection sees extra fields `x$fN`, as it sees the `val$x` fields that javac adds.
+  - **Reported (JA9004), because the copy would not be exact.** (a) The class extends a class: javac copies the
+    variables before the constructor of the superclass runs, so a method that the class overrides and the superclass
+    constructor calls sees them; the initializer runs after it. (b) A variable is used in the arguments of
+    `this(...)` or `super(...)`, which run before the initializer. (c) The name of the class (or of a class that
+    extends it) appears inside a lambda or a class body of the async body: javac copies there the value that the
+    lambda or class captured, and the initializer would read the frame, which may hold the value of a later
+    iteration.
+  - **Names.** A local class whose simple name is also that of another local class of the body, or of another
+    type that the body uses (a member class, an import), is renamed to `Name$N` (`N` numbers the local classes of
+    the file). Every place that names it is rewritten using `javac`'s resolution of the name, never by text, so
+    the other types keep their meaning. Only the binary name and `getSimpleName()` of the renamed class differ
+    from what `javac` would give it, and `javac` chooses another binary name (`Outer$1Name`) for a moved class
+    anyway.
 - **Async methods of local and anonymous classes.** An async method in a class body inside an async body (method,
   lambda or another such method) is generated like an async lambda: as a body of its own, where it appears, with a
   `$Frame` of its own and suffixed names, reading the variables of the body around the class through the
@@ -391,22 +408,33 @@ by name.
   arity method that the weaker type would choose differently. Any other use (an argument of an overloaded or
   generic method, `id(o).f`, `x.get(0).compareTo(y)` on an inferred element) is JA9005.
 - **Captures after an assignment.** A lambda or anonymous class gets its copy of a frame variable where it is
-  created. When the same statement assigns the variable before that point (`(x = f()) == null ? null : () -> x`,
-  `call(x = f(), () -> x)`), the copy is a blank `final` local that is declared before the statement and assigned
-  in evaluation order: `((x$c = $frame.x) == x$c | true ? LAMBDA : null)`. Where a copy is made by an inner
-  statement of the same text (a block of a switch expression, a rule), that statement declares it. The conditional
-  would change the code, so the copy is not taken this way (JA9007) for a lambda that is an argument of a method or
-  constructor that has an overload of the same arity (it would no longer count when javac picks the most specific
-  one), for an anonymous class that is a statement expression, and for an anonymous class whose own arguments
-  assign the variable (they run after the copy).
+  created. A variable that a lambda captures is effectively final, so when the same statement assigns it before the
+  lambda (`(x = f()) == null ? null : () -> x`, `call(x = f(), () -> x)`, `new Base(x = f()) { ... x ... }`), the
+  assignment is that of its value, and it takes the copy itself: `x = e` becomes `(x$c = $frame.x = e)`, with
+  `final T x$c;` declared before the statement, and the lambda reads `x$c`. Nothing around the lambda changes, so
+  its target type and the overload that `javac` selects are those of the source, whether it is the operand of a
+  cast, an argument of an overloaded call, inside a loop of the statement, or in an anonymous class that is a
+  statement expression or whose creation arguments assign the variable. Each assignment of the variable in the
+  statement gets the copy, as each would in the source, so `javac` checks the definite assignment of `x$c` as it
+  checks that of `x`. Where a copy is made by an inner statement of the same text (a block of a switch expression, a
+  rule), that statement declares it. No case is reported any more (JA9007 is kept as a code but not used).
 
 Restrictions that remain, each reported rather than miscompiled:
 
 | Restriction | Code |
 |---|---|
-| A local class declared in a block that contains `await` uses only constants, parameters of the method or lambda, and variables of the body around a lambda, not a local variable that the frame keeps (its declaration is moved before the frame, where that variable does not exist yet); and its name is not the name of another local class, or of another type that is used, in the same async body | JA9004 |
-| A member that only the anonymous (or other unwritable) type of a variable or value has, and that the nearest writable type lacks, is not used (`var o = new Object() { int n; }` and then `o.n`), a value kept as a weaker type is not used where that could change an overload or an inferred type (see above), and a type with no writable approximation cannot be kept | JA9005 |
-| A lambda or anonymous class that captures a variable that its statement assigns before, and that is the operand of a cast (`(Supplier<String>) () -> x`), inside a loop of that statement, an argument of an overloaded call, a statement expression, or whose creation arguments assign it, where the copy cannot be taken at the point of creation | JA9007 |
+| A local class that uses a variable that the frame keeps, and extends a class, uses it in the arguments of `this(...)` or `super(...)`, or is named inside a lambda or a class body of the async body (reasons in "Local classes" above) | JA9004 |
+| A member that only the anonymous type of a variable or value has (`var o = new Object() { int n; }` and then `o.n`) | JA9005 |
+| A value of an intersection type or of a class that is not accessible, kept as a weaker type, used where that could change an overload or an inferred type (an argument of an overloaded or generic method, `id(o).f`, `x.get(0).compareTo(y)` on an inferred element) | JA9005 |
+| A type with no writable approximation, which cannot be kept (none is known: every class has `Object` as a supertype) | JA9005 |
+
+Why the JA9005 cases cannot be made exact. The frame is a class, so it can hold only a type that can be written.
+An anonymous class cannot be named: converting it to a local class would change `isAnonymousClass()`,
+`getSimpleName()` and `getEnclosingMethod()`, and the other ways to reach its members (a lambda created where it is
+created, which reads them from the original variable) cannot give the code that reads the variable its static type
+back, which is what selects members, overloads and inferred types. A cast restores the type only when the type can be
+written, and an intersection used as a type argument (`List<A & B>`) cannot be. So these uses stay reported; the
+message names the variable and the use.
 
 JA9006 is no longer reported for the supported patterns; the code is kept for a pattern variable of a
 `switch` that would be used where it is not in scope after the transformation, which no source reaches.
@@ -425,4 +453,4 @@ for them, as in Java.
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
 | JA1001–JA1015 | Async/await rules, sections 3–4a (JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>` or `CompletionStage<T>`; JA1014: a word other than `cancellable` in `async(...)`; JA1015: `async(cancellable)` on a lambda) |
-| JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired; JA9006 is not reported for any supported source) |
+| JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired; JA9006 and JA9007 are not reported for any supported source) |

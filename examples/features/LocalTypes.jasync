@@ -1,0 +1,85 @@
+package examples.features;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * Local classes and captures in async methods. A local class can use the variables of the method, also those that
+ * live across an {@code await}: each instance keeps the values the variables had when it was created, as in Java.
+ */
+public class LocalTypes {
+
+    private final Function<String, CompletableFuture<String>> fetch;
+
+    public LocalTypes(Function<String, CompletableFuture<String>> fetch) {
+        this.fetch = fetch;
+    }
+
+    /** A local class that uses variables of the method: each instance keeps the values of its own iteration. */
+    public async CompletableFuture<List<String>> labels(List<String> keys) {
+        List<Supplier<String>> labels = new ArrayList<>();
+        int position = 0;
+        for (String key : keys) {
+            String value = await fetch.apply(key);
+            final int index = position++;
+            class Label implements Supplier<String> {
+                @Override
+                public String get() {
+                    return index + ":" + value;
+                }
+            }
+            labels.add(new Label());
+        }
+        List<String> texts = new ArrayList<>();
+        for (Supplier<String> label : labels) {
+            texts.add(label.get());
+        }
+        return texts;
+    }
+
+    /** Two local classes of the same name, and one that has the name of a member class. */
+    public async CompletableFuture<String> sameNames(String key) {
+        String first;
+        {
+            class Note {
+                String text(String s) {
+                    return "first " + s;
+                }
+            }
+            first = new Note().text(await fetch.apply(key));
+        }
+        String second;
+        {
+            class Note {
+                String text(String s) {
+                    return "second " + s;
+                }
+            }
+            second = new Note().text(await fetch.apply(key));
+        }
+        String member = new Marker().text();
+        await fetch.apply(key);
+        class Marker {
+            String text() {
+                return "local";
+            }
+        }
+        return first + ", " + second + ", " + member + ", " + new Marker().text();
+    }
+
+    static class Marker {
+        String text() {
+            return "member";
+        }
+    }
+
+    /** A lambda that captures the variable assigned just before it, as the operand of a cast. */
+    public async CompletableFuture<String> greeting(String key) {
+        String who;
+        Object[] parts = {who = await fetch.apply(key), (Supplier<String>) () -> "hello " + who};
+        return ((Supplier<?>) parts[1]).get() + " from " + parts[0];
+    }
+}
