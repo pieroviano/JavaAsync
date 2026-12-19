@@ -126,6 +126,35 @@ class SourceMapTest {
     }
 
     @Test
+    void forAwaitHeaderAndBodyAreMappedToTheirLines() {
+        CompilationResult r = compile("T.jasync", """
+                import java.util.concurrent.CompletableFuture;
+                import java.util.concurrent.Flow;
+
+                class T {
+                    int sink;
+                    async CompletableFuture<Integer> m(Flow.Publisher<Integer> p) {
+                        int total = 0;
+                        for (await Integer i : p) {
+                            total += i;
+                            sink = total;
+                        }
+                        return total;
+                    }
+                }
+                """);
+
+        assertWellFormed(r);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(8, map.sourceLine(generatedLine(r, "if ($frame.$s0.request()) {")));
+        assertEquals(8, map.sourceLine(generatedLine(r, "if ($frame.$s0.subscribe($pub)) {")));
+        assertEquals(8, map.sourceLine(generatedLine(r, "$frame.$s0.close();")));
+        assertEquals(9, map.sourceLine(generatedLine(r, "$frame.total += $frame.i;")));
+        assertEquals(10, map.sourceLine(generatedLine(r, "sink = $frame.total;")));
+        assertEquals(12, map.sourceLine(generatedLine(r, "$result.complete($frame.total);")));
+    }
+
+    @Test
     void asyncLambdaBodiesMapToTheirLines() {
         CompilationResult r = compile("Example.jasync", """
                 import java.util.concurrent.CompletableFuture;

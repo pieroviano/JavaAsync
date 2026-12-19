@@ -23,16 +23,19 @@ import org.antlr.v4.runtime.tree.TerminalNode;
  * @param returns        the {@code return} statements of this body, excluding those of lambdas and nested classes
  * @param awaits         the {@code await} expressions of this body, in source order
  * @param cancellable    whether the method was declared {@code async(cancellable)}
+ * @param awaitLoops     the {@code for (await T x : source)} loops of this body, in source order
  */
 public record AsyncMethod(ParserRuleContext declaration, List<Token> asyncModifiers, Token name,
                           ParserRuleContext parameters, String resultType, boolean voidResult,
                           ParserRuleContext body, List<JavaAsyncParser.StatementContext> returns,
-                          List<JavaAsyncParser.AwaitExpressionContext> awaits, boolean cancellable) {
+                          List<JavaAsyncParser.AwaitExpressionContext> awaits, boolean cancellable,
+                          List<JavaAsyncParser.EnhancedForControlContext> awaitLoops) {
 
     public AsyncMethod {
         asyncModifiers = List.copyOf(asyncModifiers);
         returns = List.copyOf(returns);
         awaits = List.copyOf(awaits);
+        awaitLoops = List.copyOf(awaitLoops);
     }
 
     /**

@@ -44,6 +44,19 @@ final class Desugarer {
                     throw new UnsupportedOperationException();
                 }
 
+                public static <T> Iterable<T> each(java.util.concurrent.Flow.Publisher<? extends T> source) {
+                    throw new UnsupportedOperationException();
+                }
+
+                public static NotAPublisher each(Object source) {
+                    throw new UnsupportedOperationException();
+                }
+
+                public static final class NotAPublisher {
+                    private NotAPublisher() {
+                    }
+                }
+
                 public static <T> java.util.concurrent.CompletableFuture<T> result(T value) {
                     throw new UnsupportedOperationException();
                 }
@@ -57,6 +70,11 @@ final class Desugarer {
                 }
             }
             """;
+
+    /** What javac's message names when the source of a {@code for (await ...)} is not a publisher. */
+    static final String NOT_A_PUBLISHER = "NotAPublisher";
+    static final String FOR_AWAIT_MESSAGE = "the source of 'for (await ...)' must be a"
+            + " java.util.concurrent.Flow.Publisher, or a type that implements it";
 
     private static final String CATCH_ALL =
             " catch (java.lang.Throwable javaasync$any) { throw new java.lang.Error(javaasync$any); }";
@@ -189,6 +207,13 @@ final class Desugarer {
                 map.replace(onToken.getStartIndex(), onToken.getStopIndex() + 1, ",");
                 map.insert(on.expression(1).getStop().getStopIndex() + 1, ")");
             }
+        }
+        // After the awaits: an await that ends the source closes its call at the same offset.
+        for (JavaAsyncParser.EnhancedForControlContext loop : m.awaitLoops()) {
+            Token await = loop.AWAIT().getSymbol();
+            map.replace(await.getStartIndex(), await.getStopIndex() + 1, "");
+            map.insert(loop.expression().getStart().getStartIndex(), HELPER_CLASS + ".each(");
+            map.insert(loop.expression().getStop().getStopIndex() + 1, ")");
         }
     }
 

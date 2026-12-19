@@ -214,6 +214,31 @@ class ExamplesTest {
     }
 
     @Test
+    void consumingAsynchronousStreams() throws Exception {
+        java.util.function.Function<String, CompletableFuture<String>> fetch =
+                k -> CompletableFuture.supplyAsync(() -> k + k);
+        Object streams = create("examples.features.Streams", fetch);
+
+        try (java.util.concurrent.SubmissionPublisher<Integer> numbers =
+                     new java.util.concurrent.SubmissionPublisher<>(Runnable::run, 16)) {
+            CompletableFuture<?> sum = start(streams, "sumUntil", numbers, 10);
+            for (int i = 1; i <= 4; i++) {
+                numbers.submit(i);
+            }
+            assertEquals(10, sum.get(10, TimeUnit.SECONDS));
+            assertEquals(0, numbers.getNumberOfSubscribers(), "breaking out of the loop cancels the subscription");
+        }
+
+        try (java.util.concurrent.SubmissionPublisher<String> keys = new java.util.concurrent.SubmissionPublisher<>()) {
+            CompletableFuture<?> all = start(streams, "fetchAll", keys);
+            keys.submit("a");
+            keys.submit("b");
+            keys.close();
+            assertEquals(List.of("aa", "bb"), all.get(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void awaitInSwitches() throws Exception {
         Object s = create("examples.features.Switches");
         Class<?> status = loader().loadClass("examples.features.Switches$Status");

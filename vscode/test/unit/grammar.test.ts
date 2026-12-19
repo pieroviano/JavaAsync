@@ -79,6 +79,15 @@ describe('TextMate grammar', function () {
     assert.ok(awaits.every((t) => t.scopes.includes('keyword.control.await.jasync')));
   });
 
+  it('scopes the await of a for loop over a stream', () => {
+    const lines = tokenize('class A {\n  async void f(Publisher<String> p) {\n    for (await String s : p) {\n    }\n    for (await final var t : p) {\n    }\n  }\n}');
+    for (const i of [2, 4]) {
+      const awaits = lines[i].filter((t) => t.text === 'await');
+      assert.strictEqual(awaits.length, 1);
+      assert.ok(awaits[0].scopes.includes('keyword.control.await.jasync'), JSON.stringify(lines[i]));
+    }
+  });
+
   it('scopes on after the operand of an await, and nowhere else', () => {
     const lines = tokenize('class A {\n  void f() {\n    var x = await fetch(1) on pool;\n    int on = 1;\n    foo(on, on);\n  }\n}');
     const keyword = (t: Token) => t.scopes.includes('keyword.control.await.jasync');

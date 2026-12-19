@@ -301,8 +301,10 @@ public final class EditorSession {
                 lineStart = i + 1;
             }
         }
-        Diagnostic diagnostic = Diagnostic.error(DiagnosticCode.JAVA, v.unit.parsed().source().name(), line,
-                at - lineStart + 1, message);
+        boolean notPublisher = message.contains(Desugarer.NOT_A_PUBLISHER);
+        Diagnostic diagnostic = Diagnostic.error(notPublisher ? DiagnosticCode.FOR_AWAIT_SOURCE : DiagnosticCode.JAVA,
+                v.unit.parsed().source().name(), line, at - lineStart + 1,
+                notPublisher ? Desugarer.FOR_AWAIT_MESSAGE : message);
         return new Problem(diagnostic, new Range(start, end));
     }
 
@@ -693,6 +695,32 @@ public final class EditorSession {
                     }
                 }
             }
+            for (var loop : m.awaitLoops()) {
+                var t = loop.AWAIT().getSymbol();
+                if (offset < t.getStartIndex() || offset > t.getStopIndex() + 1) {
+                    continue;
+                }
+                // The source is the argument of the call that stands for the loop's await: it ends with "each(".
+                int derived = v.map.toDerived(loop.expression().getStart().getStartIndex()) - 1;
+                for (TreePath p = pathAt(v, derived); p != null; p = p.getParentPath()) {
+                    if (p.getLeaf() instanceof MethodInvocationTree call && call.getArguments().size() == 1
+                            && isHelperName(new TreePath(p, call.getMethodSelect()))) {
+                        TypeMirror operand = trees.getTypeMirror(new TreePath(p, call.getArguments().get(0)));
+                        TypeMirror result = trees.getTypeMirror(p);
+                        if (operand == null || result == null || operand.getKind() == TypeKind.ERROR
+                                || !(result instanceof DeclaredType iterable)
+                                || iterable.getTypeArguments().size() != 1) {
+                            return Optional.empty();
+                        }
+                        TypeMirror element = iterable.getTypeArguments().get(0);
+                        if (element instanceof TypeVariable capture && capture.toString().startsWith("capture")) {
+                            element = capture.getUpperBound();
+                        }
+                        return Optional.of(new AwaitInfo(new Range(t.getStartIndex(), t.getStopIndex() + 1),
+                                operand.toString(), element.toString()));
+                    }
+                }
+            }
         }
         return Optional.empty();
     }
@@ -955,6 +983,11 @@ public final class EditorSession {
                         Range or = new Range(o.getStartIndex(), o.getStopIndex() + 1);
                         byRange.put(or, new SemanticToken(or, "keyword", Set.of()));
                     }
+                }
+                for (var loop : m.awaitLoops()) {
+                    var t = loop.AWAIT().getSymbol();
+                    Range r = new Range(t.getStartIndex(), t.getStopIndex() + 1);
+                    byRange.put(r, new SemanticToken(r, "keyword", Set.of()));
                 }
             }
         }

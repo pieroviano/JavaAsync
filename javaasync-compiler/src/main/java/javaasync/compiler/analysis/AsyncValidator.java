@@ -44,11 +44,12 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     private record Draft(ParserRuleContext declaration, List<Token> asyncModifiers, Token name,
                          ParserRuleContext parameters, ParserRuleContext body, String resultType,
                          boolean voidResult, List<JavaAsyncParser.StatementContext> returns,
-                         List<JavaAsyncParser.AwaitExpressionContext> awaits, boolean cancellable) {
+                         List<JavaAsyncParser.AwaitExpressionContext> awaits, boolean cancellable,
+                         List<JavaAsyncParser.EnhancedForControlContext> awaitLoops) {
 
         AsyncMethod build() {
             return new AsyncMethod(declaration, asyncModifiers, name, parameters, resultType, effectiveVoid(), body,
-                    returns, awaits, cancellable);
+                    returns, awaits, cancellable, awaitLoops);
         }
 
         /**
@@ -120,7 +121,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         }
         checkReservedIdentifiers(ctx.lambdaParameters().getStart(), ctx.lambdaBody().getStop());
         Draft draft = new Draft(ctx, List.of(async), async, ctx.lambdaParameters(), ctx.lambdaBody(), null, false,
-                new ArrayList<>(), new ArrayList<>(), false);
+                new ArrayList<>(), new ArrayList<>(), false, new ArrayList<>());
         methods.add(draft);
         methodsByBody.put(ctx.lambdaBody(), draft);
     }
@@ -224,7 +225,8 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         }
         boolean voidResult = VOID_NAMES.contains(textWithout(result, JavaAsyncParser.AnnotationContext.class));
         Draft draft = new Draft(member, asyncTokens, method.name(), method.parameters(), method.body(),
-                sourceText(result), voidResult, new ArrayList<>(), new ArrayList<>(), cancellable);
+                sourceText(result), voidResult, new ArrayList<>(), new ArrayList<>(), cancellable,
+                new ArrayList<>());
         methods.add(draft);
         methodsByBody.put(method.body(), draft);
     }
@@ -287,27 +289,43 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
 
     @Override
     public void enterAwaitExpression(JavaAsyncParser.AwaitExpressionContext ctx) {
+        Draft method = awaitingBody(ctx, ctx.AWAIT().getSymbol());
+        if (method != null) {
+            method.awaits().add(ctx);
+        }
+    }
+
+    @Override
+    public void enterEnhancedForControl(JavaAsyncParser.EnhancedForControlContext ctx) {
+        if (ctx.AWAIT() == null) {
+            return;
+        }
+        Draft method = awaitingBody(ctx, ctx.AWAIT().getSymbol());
+        if (method != null) {
+            method.awaitLoops().add(ctx);
+        }
+    }
+
+    /** The async body that the {@code await} token belongs to; null, with an error reported, where it cannot be used. */
+    private Draft awaitingBody(ParserRuleContext ctx, Token await) {
         RuleContext c = ctx.parent;
         for (; c != null && !(c instanceof MethodBodyContext); c = c.parent) {
             if (c instanceof JavaAsyncParser.LambdaBodyContext) {
                 if (methodsByBody.containsKey(c)) {
                     break; // the body of an async lambda
                 }
-                error(DiagnosticCode.AWAIT_IN_LAMBDA, ctx.AWAIT().getSymbol(),
+                error(DiagnosticCode.AWAIT_IN_LAMBDA, await,
                         "'await' cannot be used inside an ordinary lambda expression; declare the lambda 'async',"
                                 + " as in 'async x -> ...'");
-                return;
+                return null;
             }
             if (c instanceof JavaAsyncParser.StatementContext s && s.SYNCHRONIZED() != null) {
-                error(DiagnosticCode.AWAIT_IN_SYNCHRONIZED, ctx.AWAIT().getSymbol(),
+                error(DiagnosticCode.AWAIT_IN_SYNCHRONIZED, await,
                         "'await' cannot be used inside a synchronized block");
-                return;
+                return null;
             }
         }
-        Draft method = methodsByBody.get(c);
-        if (method != null) {
-            method.awaits().add(ctx);
-        }
+        return methodsByBody.get(c);
     }
 
     @Override

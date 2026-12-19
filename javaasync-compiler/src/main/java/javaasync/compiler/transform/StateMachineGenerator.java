@@ -305,6 +305,9 @@ public final class StateMachineGenerator {
         for (AwaitExpressionContext a : method.awaits()) {
             awaitRanges.add(new int[] {a.getStart().getTokenIndex(), a.getStop().getTokenIndex()});
         }
+        for (JavaAsyncParser.EnhancedForControlContext loop : method.awaitLoops()) {
+            awaitRanges.add(new int[] {loop.getStart().getTokenIndex(), loop.getStop().getTokenIndex()});
+        }
         collectTerminals(method.body());
         collectAssignedVariables();
         List<String> parameterNames = hoistParameters();
@@ -1163,7 +1166,11 @@ public final class StateMachineGenerator {
     private void forStatement(StatementContext s) {
         JavaAsyncParser.ForControlContext control = s.forControl();
         if (control.enhancedForControl() != null) {
-            enhancedForStatement(s, control.enhancedForControl());
+            if (control.enhancedForControl().AWAIT() != null) {
+                awaitForStatement(s, control.enhancedForControl());
+            } else {
+                enhancedForStatement(s, control.enhancedForControl());
+            }
             return;
         }
         JavaAsyncParser.ForInitContext init = control.forInit();
@@ -1230,6 +1237,250 @@ public final class StateMachineGenerator {
             jump(condition);
         }
         begin(end);
+    }
+
+    /**
+     * {@code for (await T x : source) body}: a subscriber (the local class {@code $Stream}) requests one item at a
+     * time, and the loop resumes like an await when the item, or the end of the stream, has been signalled. The loop
+     * is a lowered try-finally whose finally block cancels the subscription, unless the stream has ended.
+     */
+    private void awaitForStatement(StatementContext s, JavaAsyncParser.EnhancedForControlContext control) {
+        Token name = control.variableDeclaratorId().identifier().getStart();
+        String declared = control.VAR() != null ? null
+                : plainText(control.typeType()) + dims(control.variableDeclaratorId());
+        String variable = hoist(name, declared);
+        ExpressionContext iterable = control.expression();
+        String source = expr(iterable);
+        Optional<String> element = model.iterableElementType(iterable);
+        boolean exact = element != null && element.isPresent();
+        String itemType = exact ? element.get() : "java.lang.Object";
+        // An element type that cannot be written: the variable is kept as the nearest type that can, so cast to it.
+        String cast = exact ? "" : "(" + hoistedTypes.get(model.declaration(name).id()) + ") ";
+        declareStreamClass(control.getStart().getLine());
+        usesHandlers = true;
+        int k = temps++;
+        String stream = field("$s" + k, "$Stream<" + itemType + ">");
+        line(stream + " = new $Stream<" + itemType + ">($frame.$step);");
+        Region outer = region;
+        FinallyScope fin = newFinally();
+        scopes.add(fin);
+        region = new Region(throwToFinally(fin));
+        int subscribed = label();
+        int next = label();
+        int item = label();
+        int leave = label();
+        int line = control.getStart().getLine();
+        begin(label());
+        line("java.util.concurrent.Flow.Publisher<" + (exact ? "? extends " + itemType : "?") + "> $pub = " + source
+                + ";");
+        gen("$frame.$state = " + subscribed + "; // for await, line " + line);
+        gen("if (" + stream + ".subscribe($pub)) {\n"
+                + INDENT + "continue $machine; // subscribed already: run the next state now\n"
+                + "}");
+        gen("return; // suspended: onSubscribe runs the next state");
+        terminated = true;
+        begin(subscribed);
+        cancelCheck();
+        begin(next);
+        gen("$frame.$state = " + item + "; // request the next item");
+        gen("if (" + stream + ".request()) {\n"
+                + INDENT + "continue $machine; // signalled already: run the next state now\n"
+                + "}");
+        gen("return; // suspended: the signal runs the next state");
+        terminated = true;
+        begin(item);
+        cancelCheck();
+        gen("if (!" + stream + ".poll()) { " + rawJump(leave) + " }");
+        gen(variable + " = " + cast + stream + ".take();");
+        loopBody(s, s.statement(0), leave, next);
+        if (!terminated) {
+            jump(next);
+        }
+        begin(leave);
+        exitNormally(fin, -1);
+        region = outer;
+        scopes.remove(fin);
+        begin(fin.entry());
+        gen(stream + ".close();");
+        completePending(fin);
+        begin(label());
+    }
+
+    /** With {@code async(cancellable)}, a resumed body whose result was cancelled stops. */
+    private void cancelCheck() {
+        if (method.cancellable()) {
+            gen("if ($result.isCancelled()) {\n"
+                    + INDENT + "throw new java.util.concurrent.CancellationException();\n"
+                    + "}");
+        }
+    }
+
+    private boolean streamClassDeclared;
+
+    /** The subscriber of the loops {@code for (await ...)}, declared once in front of the frame. */
+    private void declareStreamClass(int line) {
+        if (streamClassDeclared) {
+            return;
+        }
+        streamClassDeclared = true;
+        String i = baseIndentation() + INDENT;
+        String[] lines = {
+                "/** The subscriber of a 'for (await ...)' loop: one item is requested at a time. */",
+                "final class $Stream<T> implements java.util.concurrent.Flow.Subscriber<T> {",
+                "    private final java.lang.Runnable step;",
+                "    private final java.util.concurrent.atomic.AtomicBoolean want = new java.util.concurrent.atomic.AtomicBoolean();",
+                "    private final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();",
+                "    private volatile java.util.concurrent.atomic.AtomicBoolean gate = new java.util.concurrent.atomic.AtomicBoolean();",
+                "    private volatile java.util.concurrent.Flow.Subscription subscription;",
+                "    private volatile T item;",
+                "    private volatile boolean has;",
+                "    private volatile int end; // 1: onComplete, 2: onError",
+                "    private volatile java.lang.Throwable error;",
+                "    private volatile boolean violation;",
+                "",
+                "    $Stream(java.lang.Runnable step) {",
+                "        this.step = step;",
+                "    }",
+                "",
+                "    /** Subscribes and waits for onSubscribe; true if it is signalled already. */",
+                "    boolean subscribe(java.util.concurrent.Flow.Publisher<? extends T> publisher) {",
+                "        java.util.concurrent.atomic.AtomicBoolean g = arm();",
+                "        publisher.subscribe(this);",
+                "        return !g.compareAndSet(false, true);",
+                "    }",
+                "",
+                "    /** Requests the next item and waits for a signal; true if it is signalled already. */",
+                "    boolean request() {",
+                "        if (violation) {",
+                "            throw new java.lang.IllegalStateException(\"The publisher signalled without a request\");",
+                "        }",
+                "        java.util.concurrent.atomic.AtomicBoolean g = arm();",
+                "        if (end != 0) {",
+                "            wake();",
+                "        } else {",
+                "            subscription.request(1);",
+                "        }",
+                "        return !g.compareAndSet(false, true);",
+                "    }",
+                "",
+                "    /** After a signal: true if there is an item, false at the end; throws the error of the stream. */",
+                "    boolean poll() throws java.lang.Throwable {",
+                "        if (has) {",
+                "            return true;",
+                "        }",
+                "        if (violation) {",
+                "            throw new java.lang.IllegalStateException(\"The publisher signalled without a request\");",
+                "        }",
+                "        if (end == 2) {",
+                "            java.lang.Throwable e = error;",
+                "            if (e instanceof java.util.concurrent.CompletionException && e.getCause() != null) {",
+                "                e = e.getCause();",
+                "            }",
+                "            throw e;",
+                "        }",
+                "        return false;",
+                "    }",
+                "",
+                "    T take() {",
+                "        T value = item;",
+                "        item = null;",
+                "        has = false;",
+                "        return value;",
+                "    }",
+                "",
+                "    /** Leaves the loop: cancels the subscription, once, unless the stream has ended. */",
+                "    void close() {",
+                "        if (done.compareAndSet(false, true)) {",
+                "            java.util.concurrent.Flow.Subscription s = subscription;",
+                "            if (s != null) {",
+                "                s.cancel();",
+                "            }",
+                "        }",
+                "    }",
+                "",
+                "    @java.lang.Override",
+                "    public void onSubscribe(java.util.concurrent.Flow.Subscription s) {",
+                "        java.util.Objects.requireNonNull(s);",
+                "        if (subscription != null || done.get()) {",
+                "            s.cancel();",
+                "            return;",
+                "        }",
+                "        subscription = s;",
+                "        wake();",
+                "    }",
+                "",
+                "    @java.lang.Override",
+                "    public void onNext(T value) {",
+                "        if (done.get()) {",
+                "            return;",
+                "        }",
+                "        if (value == null) {",
+                "            finish(2, new java.lang.NullPointerException(\"onNext(null)\"), true);",
+                "        } else if (subscription == null || !want.compareAndSet(true, false)) {",
+                "            // a signal that was not requested: a violation of the protocol, reported to the loop",
+                "            if (done.compareAndSet(false, true)) {",
+                "                violation = true;",
+                "                java.util.concurrent.Flow.Subscription s = subscription;",
+                "                if (s != null) {",
+                "                    s.cancel();",
+                "                }",
+                "                wake();",
+                "            }",
+                "        } else {",
+                "            item = value;",
+                "            has = true;",
+                "            resume();",
+                "        }",
+                "    }",
+                "",
+                "    @java.lang.Override",
+                "    public void onError(java.lang.Throwable t) {",
+                "        finish(2, t != null ? t : new java.lang.NullPointerException(\"onError(null)\"), false);",
+                "    }",
+                "",
+                "    @java.lang.Override",
+                "    public void onComplete() {",
+                "        finish(1, null, false);",
+                "    }",
+                "",
+                "    private void finish(int kind, java.lang.Throwable t, boolean cancel) {",
+                "        if (done.compareAndSet(false, true)) {",
+                "            error = t;",
+                "            end = kind;",
+                "            java.util.concurrent.Flow.Subscription s = subscription;",
+                "            if (cancel && s != null) {",
+                "                s.cancel();",
+                "            }",
+                "            wake();",
+                "        }",
+                "    }",
+                "",
+                "    private java.util.concurrent.atomic.AtomicBoolean arm() {",
+                "        java.util.concurrent.atomic.AtomicBoolean g = new java.util.concurrent.atomic.AtomicBoolean();",
+                "        gate = g;",
+                "        want.set(true);",
+                "        return g;",
+                "    }",
+                "",
+                "    /** Resumes the machine if it waits for a signal: whichever of the two sides comes second runs it. */",
+                "    private void wake() {",
+                "        if (want.compareAndSet(true, false)) {",
+                "            resume();",
+                "        }",
+                "    }",
+                "",
+                "    private void resume() {",
+                "        if (!gate.compareAndSet(false, true)) {",
+                "            step.run();",
+                "        }",
+                "    }",
+                "}"};
+        StringBuilder sb = new StringBuilder();
+        for (int n = 0; n < lines.length; n++) {
+            sb.append(n == 0 ? "" : "\n").append(lines[n].isEmpty() || n == 0 ? "" : i).append(lines[n]);
+        }
+        constantLines.add(line);
+        constantDeclarations.add(sb.toString());
     }
 
     private void loopBody(StatementContext loop, StatementContext body, int breakLabel, int continueLabel) {

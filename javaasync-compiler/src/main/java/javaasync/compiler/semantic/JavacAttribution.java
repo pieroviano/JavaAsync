@@ -332,6 +332,11 @@ public final class JavacAttribution {
     private static Diagnostic toDiagnostic(javax.tools.Diagnostic<? extends JavaFileObject> d,
                                            Map<URI, Unit> unitsBySource, Map<Unit, OffsetMap> maps) {
         String message = "javac: " + d.getMessage(Locale.ROOT);
+        DiagnosticCode code = DiagnosticCode.JAVA;
+        if (message.contains(Desugarer.NOT_A_PUBLISHER)) {
+            code = DiagnosticCode.FOR_AWAIT_SOURCE;
+            message = Desugarer.FOR_AWAIT_MESSAGE;
+        }
         Unit u = d.getSource() == null ? null : unitsBySource.get(d.getSource().toUri());
         if (u == null && d.getSource() != null && d.getLineNumber() > 0) {
             // A file of the source path that javac read for a type the sources use.
@@ -352,8 +357,7 @@ public final class JavacAttribution {
                 lineStart = i + 1;
             }
         }
-        return Diagnostic.error(DiagnosticCode.JAVA, u.parsed().source().name(), line, offset - lineStart + 1,
-                message);
+        return Diagnostic.error(code, u.parsed().source().name(), line, offset - lineStart + 1, message);
     }
 
     /** The check of the target type of an async lambda: its problem, or the {@code T} of its {@code CompletableFuture<T>}. */

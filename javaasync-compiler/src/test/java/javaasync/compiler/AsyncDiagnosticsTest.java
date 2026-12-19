@@ -76,6 +76,87 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
+    void forAwaitOverPublishersIsSupportedAndTypeChecked() {
+        assertEquals(List.of(), codes("""
+                static class Numbers implements java.util.concurrent.Flow.Publisher<Integer> {
+                    public void subscribe(java.util.concurrent.Flow.Subscriber<? super Integer> s) { }
+                }
+                async CompletableFuture<Integer> m(java.util.concurrent.Flow.Publisher<Integer> p, Numbers n,
+                        java.util.concurrent.SubmissionPublisher<String> sp,
+                        java.util.concurrent.Flow.Publisher<? extends Number> w) {
+                    int total = 0;
+                    for (await Integer i : p) { total += i; }
+                    for (await long l : n) { total += (int) l; }
+                    for (await final var s : sp) { total += s.length(); }
+                    for (await Number x : w) { total += x.intValue(); }
+                    for (await String t : new java.util.concurrent.SubmissionPublisher<String>()) { }
+                    return total;
+                }
+                """));
+    }
+
+    @Test
+    void forAwaitOverAnythingButAPublisherIsReported() {
+        assertEquals(List.of("JA1016 3 list"), codes("""
+                async CompletableFuture<Void> m(java.util.List<String> list) {
+                    int unused = 0;
+                    for (await String s : list) { }
+                }
+                """));
+        assertEquals(List.of("JA1016 2 f"), codes("""
+                async CompletableFuture<Void> m() {
+                    for (await String s : f()) { }
+                }
+                """));
+        assertEquals(List.of("JA1016 2 3"), codes("""
+                async CompletableFuture<Void> m() {
+                    for (await int i : 3) { }
+                }
+                """));
+        assertTrue(compile("""
+                async CompletableFuture<Void> m(String s) {
+                    for (await String t : s) { }
+                }
+                """).get(0).message().contains("Flow.Publisher"));
+    }
+
+    @Test
+    void forAwaitElementTypeMustFitTheVariable() {
+        assertEquals(List.of("JA0002 2 p"), codes("""
+                async CompletableFuture<Void> m(java.util.concurrent.Flow.Publisher<Integer> p) {
+                    for (await String s : p) { }
+                }
+                """));
+    }
+
+    @Test
+    void forAwaitInAnOrdinaryLambdaOrSynchronizedBlockIsReported() {
+        assertEquals(List.of("JA1009 2 await"), codes("""
+                async CompletableFuture<Void> m(java.util.concurrent.Flow.Publisher<Integer> p) {
+                    Runnable r = () -> { for (await Integer i : p) { } };
+                }
+                """));
+        assertEquals(List.of("JA1010 3 await"), codes("""
+                async CompletableFuture<Void> m(java.util.concurrent.Flow.Publisher<Integer> p) {
+                    synchronized (this) {
+                        for (await Integer i : p) { }
+                    }
+                }
+                """));
+    }
+
+    @Test
+    void forAwaitOutsideAnAsyncBodyIsASyntaxError() {
+        List<Diagnostic> d = compile("""
+                void m(java.util.concurrent.Flow.Publisher<Integer> p) {
+                    for (await Integer i : p) { }
+                }
+                """);
+        assertTrue(d.stream().allMatch(x -> x.code() == DiagnosticCode.SYNTAX), d.toString());
+        assertTrue(!d.isEmpty());
+    }
+
+    @Test
     void onWithoutAwaitIsReported() {
         assertEquals(List.of("JA1012 2 on"), codes("""
                 async CompletableFuture<String> m(java.util.concurrent.Executor ex) {

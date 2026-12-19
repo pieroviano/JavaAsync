@@ -204,4 +204,46 @@ class JavaAsyncParserTest {
         assertEquals("l", tests.get(1).pattern().variableDeclarators().getText());
         assertEquals("Number", tests.get(2).typeType().getText());
     }
+
+    @Test
+    void forAwaitIsParsedInAsyncBodies() {
+        Parsing p = Parsing.parseClean(inClass("""
+                async CompletableFuture<Void> m(java.util.concurrent.Flow.Publisher<String> src) {
+                    for (await String s : src) { }
+                    for (await var v : src) { }
+                    for (await final String f : await open()) { }
+                    for (await String a : src) { for (await String b : src) { } }
+                    for (String plain : java.util.List.of("x")) { }
+                    for (await open(); ; ) { break; }
+                }
+                java.util.concurrent.Flow.Publisher<String> open() { return null; }
+                """));
+
+        List<JavaAsyncParser.EnhancedForControlContext> loops = p.find(JavaAsyncParser.EnhancedForControlContext.class);
+        assertEquals(6, loops.size());
+        assertEquals(5, loops.stream().filter(l -> l.AWAIT() != null).count());
+    }
+
+    @Test
+    void forAwaitIsASyntaxErrorOutsideAsyncBodies() {
+        Parsing p = Parsing.parse(inClass("""
+                void m(java.util.concurrent.Flow.Publisher<String> src) {
+                    for (await String s : src) { }
+                }
+                """));
+
+        assertFalse(p.errors.isEmpty());
+    }
+
+    @Test
+    void awaitStaysAnIdentifierInForLoopsOutsideAsyncBodies() {
+        Parsing p = Parsing.parseClean(inClass("""
+                void m(int[] values) {
+                    for (int await : values) { }
+                    for (int i = 0; i < 1; i++) { int await = i; }
+                }
+                """));
+
+        assertTrue(p.find(AwaitExpressionContext.class).isEmpty());
+    }
 }

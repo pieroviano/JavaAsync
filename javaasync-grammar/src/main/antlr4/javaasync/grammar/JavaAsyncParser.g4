@@ -606,7 +606,8 @@ forInit
     ;
 
 enhancedForControl
-    : variableModifier* (typeType | VAR) variableDeclaratorId ':' expression
+    // JavaAsync: 'for (await T x : source)' consumes an asynchronous stream; 'await' is a keyword in async bodies only
+    : ({ this.isAwaitKeyword() }? AWAIT)? variableModifier* (typeType | VAR) variableDeclaratorId ':' expression
     ;
 
 // EXPRESSIONS

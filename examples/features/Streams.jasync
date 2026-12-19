@@ -1,0 +1,46 @@
+package examples.features;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Flow;
+import java.util.function.Function;
+
+/**
+ * {@code for (await T x : source)} consumes a {@code Flow.Publisher} one item at a time. The loop asks for the next
+ * item only when its body has finished, so a slow body slows the publisher down. Leaving the loop early cancels
+ * the subscription; an error of the stream is thrown at the loop.
+ */
+public class Streams {
+
+    private final Function<String, CompletableFuture<String>> fetch;
+
+    public Streams(Function<String, CompletableFuture<String>> fetch) {
+        this.fetch = fetch;
+    }
+
+    /** Adds up the items, and stops, cancelling the subscription, as soon as the total reaches the limit. */
+    public async CompletableFuture<Integer> sumUntil(Flow.Publisher<Integer> numbers, int limit) {
+        int total = 0;
+        for (await Integer n : numbers) {
+            total += n;
+            if (total >= limit) {
+                break;
+            }
+        }
+        return total;
+    }
+
+    /** The body awaits too: no key is requested before the previous one has been fetched. */
+    public async CompletableFuture<List<String>> fetchAll(Flow.Publisher<String> keys) {
+        List<String> values = new ArrayList<>();
+        try {
+            for (await String key : keys) {
+                values.add(await fetch.apply(key));
+            }
+        } catch (IllegalStateException e) {
+            values.add("stream failed: " + e.getMessage());
+        }
+        return values;
+    }
+}
