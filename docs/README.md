@@ -44,3 +44,4 @@ installation and a first example.
 
 - [examples/milestone1](https://github.com/pieroviano/JavaAsync/tree/main/examples/milestone1): a first async method and its generated Java.
 - [examples/interop](https://github.com/pieroviano/JavaAsync/tree/main/examples/interop): the examples of [interop.md](interop.md).
+- [examples/features](https://github.com/pieroviano/JavaAsync/tree/main/examples/features): async lambdas, `await ... on executor`, and `await` in switches.
