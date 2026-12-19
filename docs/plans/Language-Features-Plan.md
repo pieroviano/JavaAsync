@@ -7,7 +7,8 @@ The [article](../articles/async-await-in-java-with-vscode.md) lists three things
 2. Async lambdas. Today `await` inside a lambda is JA1009.
 3. Continuations that switch executors. Today the rule is "JavaAsync never switches executors on its own".
 
-This plan adds all three. It keeps the project's existing principles:
+Phases A to C add these three. Phases E to J then cover the rest of what the specification lists as unsupported
+(section 9 and the restrictions of section 11). Phase D, documentation, runs last. It keeps the project's existing principles:
 
 - the generated code is plain Java with no runtime library;
 - `javac` decides types;
@@ -209,7 +210,8 @@ The semantics are Java's own; only the lowering is new.
 
 ## Phase D: documentation
 
-The specification and the interop guide are updated in phases A to C. This phase updates the rest:
+Phase D runs once, after the last implemented phase (C, or J if phases E to J are carried out). The
+specification and the interop guide are updated in the feature phases. This phase updates the rest:
 
 - **README:** the Status table (the "Not yet" column), and the Maven and Gradle plugin row, which is outdated.
 - **The article:**
@@ -219,12 +221,112 @@ The specification and the interop guide are updated in phases A to C. This phase
   - an async lambda example.
 - **Examples:** add an `examples/` file per feature, checked by `ExamplesTest`.
 
-## Out of scope
+## Phases E to J: the items the first draft left out
 
-- Asynchronous streams.
-- `CompletionStage<T>` or other declared return types.
-- Cancellation tokens.
-- A virtual-thread backend.
-- Async anonymous classes.
-- Method references marked `async` (`async this::m` has no body to transform).
-- Lifting JA9004–JA9007.
+These phases come after phase C, in this order. They are cheapest and least risky first. Each phase follows the
+same rules as A to C: implementation, tests, its own updates to the specification, and a review. Where a design
+point is a real choice, the recommendation comes first and the choice is marked **Decision**. A phase does not
+start until its decisions are confirmed.
+
+### Phase E: `CompletionStage<T>` as the declared return type
+
+- Accept `async CompletionStage<T> m()`, by simple or qualified name, next to `CompletableFuture<T>`. JA1004 keeps
+  rejecting every other type.
+- The generated method keeps the declared return type and returns its `CompletableFuture`, which is a
+  `CompletionStage`. Nothing else changes.
+- The same rule applies to async lambdas: the target interface's method may return `CompletionStage<T>`.
+- Other declared types, such as user subclasses of `CompletableFuture` or third-party future types, stay
+  rejected. The generator would have to construct them, and their completion contract is unknown.
+- **Done when:** diagnostics tests, an equivalence scenario, and a `.java` caller compiled against a
+  `CompletionStage` method.
+
+### Phase F: cancellation
+
+The specification today says cancelling the returned future does not stop the body.
+
+- **Recommendation:** cooperative cancellation with no new types, and so no cancellation token.
+  - Every `await` that resumes after the method's own future was cancelled throws `CancellationException` at
+    that point.
+  - That exception can be caught, and `finally` blocks and `close()` calls run as for any exception.
+  - The body never resumes silently after cancellation, and code without awaits is never interrupted.
+- **Generated code:** on resume, check `$result.isCancelled()` before reading the awaited value.
+- **Decision:** should cancelling the method's future also call `cancel(false)` on the stage it is currently
+  awaiting?
+  - The recommendation is no, by default. That stage may be shared with other callers, and cancelling it would
+    be a side effect the caller cannot see.
+  - The alternative, if wanted, is an opt-in per await: `await e cancellable`. It is not part of this phase.
+- **Specification:** section 7 is rewritten, and interop.md "Cancellation" is updated. The `CompletableFuture<Void>`
+  signal pattern stays valid and documented.
+- **Done when:** tests cancel before the first `await`, while suspended, and after completion. They check that
+  `finally` runs once, that a `catch (CancellationException)` inside the body works, and that the thread behavior
+  is unchanged.
+
+### Phase G: lift JA9004 to JA9007
+
+| Code | Change | Still rejected |
+|---|---|---|
+| JA9004 | Local classes in a block with `await`: when a local class captures no frame variable, or captures only variables that are never reassigned, hoist its declaration before the frame, renamed like local constants (`K$k`). An async method inside a local or anonymous class within an async body is a separate body with its own state machine, numbered per body as in phase C. | local classes that capture a variable kept across `await` and assigned after the class declaration |
+| JA9005 | A value of a type that cannot be written in source is kept in a frame field of the nearest type that can be written (for intersection types, the first bound), with a cast back where it is used. This works only if `javac` accepts the cast. For an anonymous class, members that are not on the written type cannot be reached after the cast. | the anonymous-class case where a member that only the anonymous type has is used after the `await` |
+| JA9006 | Record-pattern and `switch`-pattern variables become frame fields, as `instanceof` pattern variables already do. | nothing, if this works for every case |
+| JA9007 | The lambda's copy of a captured variable is taken at the point where the lambda is created, also when the same expression assigns the variable earlier. This means snapshotting in evaluation order. | cases where the snapshot point cannot be determined; they keep the code |
+
+- **Done when:** each lifted case has an equivalence scenario, and each code that remains keeps its diagnostics
+  test.
+
+### Phase H: async anonymous classes
+
+- Before this phase, check what happens today with an `async` method declared inside an anonymous class body or
+  a local class body, both in an ordinary method and in an async method. Phase G covers the second case.
+- Make the first case work: an async method member of an anonymous class is an ordinary async method of that
+  class. Its `this` is the anonymous instance, and outer locals are captured as Java requires (effectively final).
+- "Async anonymous class" as a construct of its own, an `async new I() { ... }`, is **not** added. Its meaning
+  would only be "every method is async", which async methods in the class body already express.
+
+### Phase I: asynchronous streams
+
+This is the largest phase, and it needs decisions first. Its own design section is written and confirmed before
+any code.
+
+- **Consumer, recommended:** `for (await T x : source) { ... }` in an async body, where `source` is a
+  `java.util.concurrent.Flow.Publisher<? extends T>`, a JDK type since Java 9.
+  - The loop subscribes and requests one element at a time.
+  - Each element is awaited without blocking.
+  - `break`, `return` and exceptions cancel the subscription.
+  - `onError` is thrown at the loop.
+- **Producer, recommended:** an `async Flow.Publisher<T> m()` method with a `yield return e;` statement.
+  - `yield return e;` waits for demand before emitting, so backpressure is respected.
+  - The body starts when someone subscribes, and runs once per subscription.
+- **Decision:** confirm both syntaxes.
+  - Alternatives to `yield return`: `emit e;` or `yield e;`. The plain `yield` clashes with `yield` in switch
+    expressions.
+  - Confirm `Flow.Publisher` as the stream type, rather than an `Iterator` of futures or a new interface. A new
+    interface would need a runtime library.
+- The specification must also define:
+  - the Reactive Streams rules the generated publisher follows: no concurrent signals, and `request(n)` with
+    `n <= 0` signals `IllegalArgumentException`;
+  - a cancelled subscription, which stops the producer at its next `yield return`.
+
+### Phase J: virtual-thread backend
+
+- A build option, not syntax. The Maven and Gradle parameter is `backend` = `state-machine` (the default) or
+  `virtual-threads`; the CLI option is `--backend`.
+- With `virtual-threads`, an async method is generated as a task on a virtual thread. `await e` becomes a
+  blocking wait on `e` that unwraps exceptions, which blocks only the virtual thread. The task's result completes
+  the returned future.
+- This changes documented semantics, so each difference must be specified and tested:
+  - the body no longer runs on the caller's thread until the first incomplete `await`;
+  - code after an `await` no longer runs on the thread that completed the stage;
+  - `await ... on executor` hands the continuation back to the executor;
+  - the generated code needs Java 21 instead of Java 8 APIs.
+- **Decision:**
+  - Is a second backend worth maintaining at all? The article already advises plain virtual threads for blocking
+    code.
+  - The recommendation is to implement it only if there is a concrete user. Until then, document it as
+    rejected, with the reasons.
+- **Done when (if implemented):** the existing equivalence suite runs against both backends, except for tests
+  marked as specific to the state-machine backend, with reasons.
+
+## Not planned
+
+- Method references marked `async` (`async this::m`). A method reference to an async method already returns its
+  `CompletableFuture`, so the marker would add nothing. There is no body to transform.
