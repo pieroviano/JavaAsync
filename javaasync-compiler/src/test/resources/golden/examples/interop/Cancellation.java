@@ -9,6 +9,10 @@ import java.util.concurrent.CompletableFuture;
  * Cooperative cancellation with plain JDK types. Cancelling the future returned by an async method completes it
  * but does not stop the method body; to stop work, pass a signal the body can observe. Here the signal is a
  * {@code CompletableFuture<Void>} the caller completes, so it can also be awaited and combined.
+ *
+ * <p>The second pattern is opt-in: an {@code async(cancellable)} method stops by itself at the first await that
+ * follows the cancellation of its own future, so the caller needs no signal. The awaited stage is not cancelled, and
+ * code between awaits is never interrupted.
  */
 public class Cancellation {
 
@@ -33,18 +37,18 @@ public class Cancellation {
             for (;;) {
                 try {
                     switch ($frame.$state) {
-                        case 0: { // line 15
+                        case 0: { // line 19
                             $frame.done = 0;
                             $frame.$state = 1; continue $machine;
                         }
-                        case 1: { // line 16
+                        case 1: { // line 20
                             if (!($frame.done < $frame.steps)) { $frame.$state = 2; continue $machine; }
                             if ($frame.cancelled.isDone()) {
                                 throw new CancellationException("cancelled after " + $frame.done + " steps");
                             }
                             java.util.concurrent.CompletionStage<? extends java.lang.Void> $stage = Timing.delay(1);
                             java.util.concurrent.atomic.AtomicBoolean $gate = new java.util.concurrent.atomic.AtomicBoolean();
-                            $frame.$state = 3; // await, line 20
+                            $frame.$state = 3; // await, line 24
                             $stage.whenComplete(($v, $e) -> {
                                 $frame.$await0 = $v;
                                 $frame.$error = $e;
@@ -57,7 +61,7 @@ public class Cancellation {
                             }
                             return; // suspended: the callback runs the next state
                         }
-                        case 3: { // line 20
+                        case 3: { // line 24
                             if ($frame.$error != null) {
                                 java.lang.Throwable $error = $frame.$error;
                                 if ($error instanceof java.util.concurrent.CompletionException && $error.getCause() != null) {
@@ -68,7 +72,7 @@ public class Cancellation {
                             $frame.done++;
                             $frame.$state = 1; continue $machine;
                         }
-                        case 2: { // line 23
+                        case 2: { // line 27
                             $result.complete($frame.done);
                             return;
                         }
@@ -76,6 +80,114 @@ public class Cancellation {
                             throw new java.lang.IllegalStateException("Invalid state " + $frame.$state);
                     }
                 } catch (java.lang.Throwable $t) {
+                    $result.completeExceptionally($t);
+                    return;
+                }
+            }
+        };
+        $frame.$step.run();
+        return $result;
+    }
+
+    /**
+     * Like {@link #work}, without a signal: cancelling the returned future makes the next await throw
+     * {@code CancellationException}, which ends the loop; {@code finally} still runs.
+     */
+    public CompletableFuture<Integer> cancellableWork(int steps, java.util.List<String> log) {
+        // JavaAsync: state machine for async method 'cancellableWork'. Variables used across 'await' are fields of $Frame.
+        final class $Frame {
+            int $state;
+            java.lang.Runnable $step;
+            java.lang.Throwable $error;
+            java.lang.Throwable $exception;
+            Integer $retval;
+            int steps;
+            java.util.List<String> log;
+            int done;
+            int $fin0$kind;
+            int $fin0$target;
+            java.lang.Throwable $fin0$ex;
+            java.lang.Void $await0;
+        }
+        final $Frame $frame = new $Frame();
+        $frame.steps = steps;
+        $frame.log = log;
+        final java.util.concurrent.CompletableFuture<Integer> $result = new java.util.concurrent.CompletableFuture<>();
+        $frame.$step = () -> {
+            $machine:
+            for (;;) {
+                try {
+                    switch ($frame.$state) {
+                        case 0: { // line 35
+                            $frame.done = 0;
+                            $frame.$state = 4; continue $machine;
+                        }
+                        case 4: case 5: { // line 37
+                            if (!($frame.done < $frame.steps)) { $frame.$state = 6; continue $machine; }
+                            java.util.concurrent.CompletionStage<? extends java.lang.Void> $stage = Timing.delay(1);
+                            java.util.concurrent.atomic.AtomicBoolean $gate = new java.util.concurrent.atomic.AtomicBoolean();
+                            $frame.$state = 7; // await, line 38
+                            $stage.whenComplete(($v, $e) -> {
+                                $frame.$await0 = $v;
+                                $frame.$error = $e;
+                                if (!$gate.compareAndSet(false, true)) {
+                                    $frame.$step.run();
+                                }
+                            });
+                            if (!$gate.compareAndSet(false, true)) {
+                                continue $machine; // already complete: run the next state now
+                            }
+                            return; // suspended: the callback runs the next state
+                        }
+                        case 7: { // line 38
+                            if ($result.isCancelled()) {
+                                throw new java.util.concurrent.CancellationException();
+                            }
+                            if ($frame.$error != null) {
+                                java.lang.Throwable $error = $frame.$error;
+                                if ($error instanceof java.util.concurrent.CompletionException && $error.getCause() != null) {
+                                    $error = $error.getCause();
+                                }
+                                throw $error;
+                            }
+                            $frame.done++;
+                            $frame.$state = 5; continue $machine;
+                        }
+                        case 6: { // line 41
+                            $frame.$retval = $frame.done;
+                            $frame.$fin0$kind = 2; $frame.$fin0$target = 8; $frame.$state = 2; continue $machine;
+                        }
+                        case 2: { // line 43
+                            $frame.log.add("stopped after " + $frame.done + " steps");
+                            if ($frame.$fin0$kind == 1) { throw $frame.$fin0$ex; }
+                            if ($frame.$fin0$kind == 2) { $frame.$state = $frame.$fin0$target; continue $machine; }
+                            $frame.$state = 1; continue $machine;
+                        }
+                        case 1: {
+                            throw new java.lang.IllegalStateException("Missing return");
+                        }
+                        case 8: {
+                            $result.complete($frame.$retval);
+                            return;
+                        }
+                        case 3: {
+                            $frame.$fin0$kind = 1;
+                            $frame.$fin0$ex = $frame.$exception;
+                            $frame.$state = 2; continue $machine;
+                        }
+                        default:
+                            throw new java.lang.IllegalStateException("Invalid state " + $frame.$state);
+                    }
+                } catch (java.lang.Throwable $t) {
+                    switch ($frame.$state) {
+                        case 4:
+                        case 5:
+                        case 7:
+                        case 6:
+                            $frame.$exception = $t;
+                            $frame.$state = 3;
+                            continue $machine;
+                    }
                     $result.completeExceptionally($t);
                     return;
                 }
@@ -107,10 +219,10 @@ public class Cancellation {
             for (;;) {
                 try {
                     switch ($frame.$state) {
-                        case 0: { // line 29
+                        case 0: { // line 50
                             java.util.concurrent.CompletionStage<? extends java.lang.Object> $stage = CompletableFuture.anyOf($frame.operation, $frame.cancelled);
                             java.util.concurrent.atomic.AtomicBoolean $gate = new java.util.concurrent.atomic.AtomicBoolean();
-                            $frame.$state = 1; // await, line 29
+                            $frame.$state = 1; // await, line 50
                             $stage.whenComplete(($v, $e) -> {
                                 $frame.$await0 = $v;
                                 $frame.$error = $e;
@@ -123,7 +235,7 @@ public class Cancellation {
                             }
                             return; // suspended: the callback runs the next state
                         }
-                        case 1: { // line 29
+                        case 1: { // line 50
                             if ($frame.$error != null) {
                                 java.lang.Throwable $error = $frame.$error;
                                 if ($error instanceof java.util.concurrent.CompletionException && $error.getCause() != null) {
@@ -136,7 +248,7 @@ public class Cancellation {
                             }
                             java.util.concurrent.CompletionStage<? extends java.lang.String> $stage = $frame.operation;
                             java.util.concurrent.atomic.AtomicBoolean $gate = new java.util.concurrent.atomic.AtomicBoolean();
-                            $frame.$state = 2; // await, line 33
+                            $frame.$state = 2; // await, line 54
                             $stage.whenComplete(($v, $e) -> {
                                 $frame.$await1 = $v;
                                 $frame.$error = $e;
@@ -149,7 +261,7 @@ public class Cancellation {
                             }
                             return; // suspended: the callback runs the next state
                         }
-                        case 2: { // line 33
+                        case 2: { // line 54
                             if ($frame.$error != null) {
                                 java.lang.Throwable $error = $frame.$error;
                                 if ($error instanceof java.util.concurrent.CompletionException && $error.getCause() != null) {

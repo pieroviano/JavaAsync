@@ -4,6 +4,8 @@ import java.util.List;
 import javaasync.grammar.JavaAsyncParser;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.tree.ParseTree;
+import org.antlr.v4.runtime.tree.TerminalNode;
 
 /**
  * A validated async body: an {@code async} method, or an {@code async} lambda.
@@ -20,16 +22,46 @@ import org.antlr.v4.runtime.Token;
  * @param body           the method body ({@code MethodBodyContext}), or the {@code LambdaBodyContext}
  * @param returns        the {@code return} statements of this body, excluding those of lambdas and nested classes
  * @param awaits         the {@code await} expressions of this body, in source order
+ * @param cancellable    whether the method was declared {@code async(cancellable)}
  */
 public record AsyncMethod(ParserRuleContext declaration, List<Token> asyncModifiers, Token name,
                           ParserRuleContext parameters, String resultType, boolean voidResult,
                           ParserRuleContext body, List<JavaAsyncParser.StatementContext> returns,
-                          List<JavaAsyncParser.AwaitExpressionContext> awaits) {
+                          List<JavaAsyncParser.AwaitExpressionContext> awaits, boolean cancellable) {
 
     public AsyncMethod {
         asyncModifiers = List.copyOf(asyncModifiers);
         returns = List.copyOf(returns);
         awaits = List.copyOf(awaits);
+    }
+
+    /**
+     * The last token that the modifier {@code async} takes up: the {@code )} of {@code async(cancellable)}, or the
+     * {@code async} token itself.
+     */
+    public Token modifierStop(Token async) {
+        JavaAsyncParser.AsyncOptionContext option = optionOf(declaration, async);
+        return option == null ? async : option.getStop();
+    }
+
+    /** The parenthesized option written right after the {@code async} token, or null. */
+    public static JavaAsyncParser.AsyncOptionContext optionOf(ParseTree node, Token async) {
+        if (node instanceof JavaAsyncParser.BlockContext || node instanceof JavaAsyncParser.MethodBodyContext
+                || node instanceof JavaAsyncParser.LambdaBodyContext) {
+            return null;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            ParseTree child = node.getChild(i);
+            if (child instanceof TerminalNode t && t.getSymbol() == async) {
+                return i + 1 < node.getChildCount() && node.getChild(i + 1) instanceof JavaAsyncParser.AsyncOptionContext o
+                        ? o : null;
+            }
+            JavaAsyncParser.AsyncOptionContext found = child instanceof TerminalNode ? null : optionOf(child, async);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     public boolean isLambda() {

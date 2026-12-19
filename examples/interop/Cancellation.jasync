@@ -7,6 +7,10 @@ import java.util.concurrent.CompletableFuture;
  * Cooperative cancellation with plain JDK types. Cancelling the future returned by an async method completes it
  * but does not stop the method body; to stop work, pass a signal the body can observe. Here the signal is a
  * {@code CompletableFuture<Void>} the caller completes, so it can also be awaited and combined.
+ *
+ * <p>The second pattern is opt-in: an {@code async(cancellable)} method stops by itself at the first await that
+ * follows the cancellation of its own future, so the caller needs no signal. The awaited stage is not cancelled, and
+ * code between awaits is never interrupted.
  */
 public class Cancellation {
 
@@ -21,6 +25,23 @@ public class Cancellation {
             done++;
         }
         return done;
+    }
+
+    /**
+     * Like {@link #work}, without a signal: cancelling the returned future makes the next await throw
+     * {@code CancellationException}, which ends the loop; {@code finally} still runs.
+     */
+    public async(cancellable) CompletableFuture<Integer> cancellableWork(int steps, java.util.List<String> log) {
+        int done = 0;
+        try {
+            while (done < steps) {
+                await Timing.delay(1);
+                done++;
+            }
+            return done;
+        } finally {
+            log.add("stopped after " + done + " steps");
+        }
     }
 
     /** Stops waiting for {@code operation} as soon as the signal completes. */

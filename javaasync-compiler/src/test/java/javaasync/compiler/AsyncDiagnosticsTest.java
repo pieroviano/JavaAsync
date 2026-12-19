@@ -620,4 +620,55 @@ class AsyncDiagnosticsTest {
         assertTrue(inAnonymousClass.get(0).message().contains("only valid inside the body of an async method"),
                 inAnonymousClass.toString());
     }
+
+    @Test
+    void cancellableMethodsAreAccepted() {
+        assertEquals(List.of(), codes("""
+                public async(cancellable) CompletableFuture<String> m() {
+                    return await f();
+                }
+                public async ( cancellable ) CompletableFuture<String> n() {
+                    return await f();
+                }
+                """));
+    }
+
+    @Test
+    void aWordOtherThanCancellableIsReported() {
+        assertEquals(List.of("JA1014 1 cancelable"), codes("""
+                public async(cancelable) CompletableFuture<String> m() {
+                    return await f();
+                }
+                """));
+        assertEquals(List.of("JA1014 1 Cancellable"), codes("""
+                public async(Cancellable) CompletableFuture<String> m() {
+                    return await f();
+                }
+                """));
+    }
+
+    @Test
+    void cancellableOnALambdaIsReported() {
+        assertEquals(List.of("JA1015 2 "), codes("""
+                void m() {
+                    var l = async(cancellable) x -> await f();
+                }
+                """));
+    }
+
+    @Test
+    void aLambdaWithAParameterNamedCancellableIsStillALambda() {
+        assertEquals(List.of(), codes("""
+                void m() {
+                    java.util.function.Function<String, CompletableFuture<String>> l = async (cancellable) -> cancellable;
+                }
+                """));
+    }
+
+    @Test
+    void cancellableOnANonMethodIsReported() {
+        assertEquals(List.of("JA1001 1 async"), codes("""
+                async(cancellable) int field = 1;
+                """));
+    }
 }

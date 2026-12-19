@@ -21,6 +21,8 @@ public enum DiagnosticCode {
     RESERVED_IDENTIFIER("JA1011"),
     ON_WITHOUT_AWAIT("JA1012"),
     ASYNC_LAMBDA_TARGET("JA1013"),
+    ASYNC_UNKNOWN_OPTION("JA1014"),
+    CANCELLABLE_ON_LAMBDA("JA1015"),
 
     // JA9xxx: restrictions of the current implementation, to be lifted by later phases.
     // JA9002 and JA9003 were restrictions of the straight-line transformation; they are no longer reported.

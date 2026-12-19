@@ -55,6 +55,12 @@ describe('TextMate grammar', function () {
     assert.ok(scopesOf(lines, 'async')?.includes('storage.modifier.async.jasync'), JSON.stringify(lines[1]));
   });
 
+  it('scopes async(cancellable) on a method', () => {
+    const lines = tokenize('public class A {\n  public async(cancellable) CompletableFuture<String> load() {\n    return null;\n  }\n}');
+    assert.ok(scopesOf(lines, 'async')?.includes('storage.modifier.async.jasync'), JSON.stringify(lines[1]));
+    assert.ok(scopesOf(lines, 'cancellable')?.includes('storage.modifier.async.jasync'), JSON.stringify(lines[1]));
+  });
+
   it('scopes async before a lambda, and not a call of a method named async', () => {
     const lines = tokenize('class A {\n  void f() {\n    var a = async () -> 1;\n    var b = async x -> x;\n    var c = async (x, y) -> { return x; };\n    int d = async(1);\n    int e = async (1);\n  }\n}');
     const keyword = (t: Token) => t.scopes.includes('storage.modifier.async.jasync');

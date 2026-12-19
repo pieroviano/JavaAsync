@@ -110,7 +110,7 @@ final class Desugarer {
             }
             if (blanked.contains(m)) {
                 for (Token t : m.asyncModifiers()) {
-                    map.replace(t.getStartIndex(), t.getStopIndex() + 1, "");
+                    map.replace(t.getStartIndex(), m.modifierStop(t).getStopIndex() + 1, "");
                 }
                 if (m.hasBody() && m.bodyStop().getStopIndex() >= m.bodyStart().getStartIndex()
                         && m.declaration().getStop() != null) {
@@ -120,7 +120,7 @@ final class Desugarer {
                 continue;
             }
             for (Token t : m.asyncModifiers()) {
-                map.replace(t.getStartIndex(), t.getStopIndex() + 1, "");
+                map.replace(t.getStartIndex(), m.modifierStop(t).getStopIndex() + 1, "");
             }
             Token open = m.bodyStart();
             Token close = m.bodyStop();

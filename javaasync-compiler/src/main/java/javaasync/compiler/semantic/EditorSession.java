@@ -937,6 +937,12 @@ public final class EditorSession {
             for (var t : m.asyncModifiers()) {
                 Range r = new Range(t.getStartIndex(), t.getStopIndex() + 1);
                 byRange.put(r, new SemanticToken(r, "keyword", Set.of()));
+                var option = AsyncMethod.optionOf(m.declaration(), t);
+                if (m.cancellable() && option != null) {
+                    var word = option.identifier().getStart();
+                    Range w = new Range(word.getStartIndex(), word.getStopIndex() + 1);
+                    byRange.put(w, new SemanticToken(w, "keyword", Set.of()));
+                }
             }
             if (!v.unit.blanked().contains(m)) {
                 for (var a : m.awaits()) {

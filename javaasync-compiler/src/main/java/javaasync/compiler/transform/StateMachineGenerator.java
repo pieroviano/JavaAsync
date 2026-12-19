@@ -261,8 +261,9 @@ public final class StateMachineGenerator {
         Body body = g.generate();
         if (g.diagnostics.isEmpty()) {
             for (Token async : method.asyncModifiers()) {
-                rewriter.delete(async);
-                Token next = unit.tokens().get(async.getTokenIndex() + 1);
+                Token stop = method.modifierStop(async);
+                rewriter.delete(async, stop);
+                Token next = unit.tokens().get(stop.getTokenIndex() + 1);
                 if (next.getType() == JavaAsyncLexer.WS) {
                     long breaks = next.getText().chars().filter(c -> c == '\n').count();
                     if (recorder != null && breaks > 0) {
@@ -357,8 +358,11 @@ public final class StateMachineGenerator {
     private String methodHeader(AsyncMethod m) {
         Set<Integer> removed = new HashSet<>();
         for (Token async : m.asyncModifiers()) {
-            removed.add(async.getTokenIndex());
-            Token next = tokens.get(async.getTokenIndex() + 1);
+            Token stop = m.modifierStop(async);
+            for (int i = async.getTokenIndex(); i <= stop.getTokenIndex(); i++) {
+                removed.add(i);
+            }
+            Token next = tokens.get(stop.getTokenIndex() + 1);
             if (next.getType() == JavaAsyncLexer.WS) {
                 removed.add(next.getTokenIndex());
             }
@@ -1878,6 +1882,11 @@ public final class StateMachineGenerator {
         }
         terminated = true;
         begin(resume);
+        if (method.cancellable()) {
+            gen("if ($result.isCancelled()) {\n"
+                    + INDENT + "throw new java.util.concurrent.CancellationException();\n"
+                    + "}");
+        }
         gen("if ($frame.$error != null) {\n"
                 + INDENT + "java.lang.Throwable $error = $frame.$error;\n"
                 + INDENT + "if ($error instanceof java.util.concurrent.CompletionException"

@@ -10,6 +10,7 @@
       "patterns": [
         { "include": "#async-lambda" },
         { "include": "#async-modifier" },
+        { "include": "#async-cancellable" },
         { "include": "#await-on-clause" },
         { "include": "#await-operator" }
       ]
@@ -25,6 +26,14 @@
       "comment": "async before a method's other modifiers, type or type parameters; not a name used in an expression",
       "match": "(?<![\\w$.])async(?![\\w$])(?=\\s+[A-Za-z_$<@]|\\s*$)",
       "name": "storage.modifier.async.jasync"
+    },
+    "async-cancellable": {
+      "comment": "async(cancellable) before a method's other modifiers, type or type parameters",
+      "match": "(?<![\\w$.])(async)\\s*(\\()\\s*(cancellable)\\s*(\\))(?=\\s+[A-Za-z_$<@]|\\s*$)",
+      "captures": {
+        "1": { "name": "storage.modifier.async.jasync" },
+        "3": { "name": "storage.modifier.async.jasync" }
+      }
     },
     "await-on-clause": {
       "comment": "await e on x: await and on are keywords; the operand between them keeps the Java highlighting",

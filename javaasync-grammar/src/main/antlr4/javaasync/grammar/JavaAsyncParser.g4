@@ -90,7 +90,12 @@ classOrInterfaceModifier
     | STRICTFP
     | SEALED
     | NON_SEALED
-    | ASYNC // JavaAsync: accepted on any declaration here; semantic analysis restricts it to methods
+    | ASYNC asyncOption? // JavaAsync: accepted on any declaration here; semantic analysis restricts it to methods
+    ;
+
+// JavaAsync: the parenthesized word of 'async(cancellable)'; semantic analysis checks the word
+asyncOption
+    : '(' identifier ')'
     ;
 
 variableModifier
@@ -242,7 +247,7 @@ interfaceMethodModifier
     | DEFAULT
     | STATIC
     | STRICTFP
-    | ASYNC // JavaAsync: allows 'default async', since DEFAULT is only accepted here
+    | ASYNC asyncOption? // JavaAsync: allows 'default async', since DEFAULT is only accepted here
     ;
 
 genericInterfaceMethodDeclaration
@@ -710,7 +715,7 @@ componentPattern :
     ;
 
 lambdaExpression
-    : ASYNC? lambdaParameters '->' lambdaBody // JavaAsync: 'async' before the parameters makes an async lambda
+    : (ASYNC asyncOption?)? lambdaParameters '->' lambdaBody // JavaAsync: 'async' before the parameters makes an async lambda
     ;
 
 lambdaParameters

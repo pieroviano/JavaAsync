@@ -160,6 +160,20 @@ class ExamplesTest {
         assertTrue(waiting.handle((v, e) -> e).get(10, TimeUnit.SECONDS) instanceof CancellationException);
         assertEquals("done", await(c, "awaitUnlessCancelled", CompletableFuture.completedFuture("done"),
                 new CompletableFuture<Void>()));
+
+        List<String> log = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        assertEquals(2, await(c, "cancellableWork", 2, log));
+        assertEquals(List.of("stopped after 2 steps"), log);
+        log.clear();
+        CompletableFuture<?> stoppable = start(c, "cancellableWork", 1_000_000, log);
+        assertTrue(stoppable.cancel(true));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (log.isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertEquals(1, log.size());
+        assertTrue(log.get(0).startsWith("stopped after "), log.get(0));
+        assertTrue(stoppable.isCancelled());
     }
 
     @Test

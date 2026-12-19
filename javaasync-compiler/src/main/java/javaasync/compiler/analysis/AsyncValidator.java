@@ -44,11 +44,11 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     private record Draft(ParserRuleContext declaration, List<Token> asyncModifiers, Token name,
                          ParserRuleContext parameters, ParserRuleContext body, String resultType,
                          boolean voidResult, List<JavaAsyncParser.StatementContext> returns,
-                         List<JavaAsyncParser.AwaitExpressionContext> awaits) {
+                         List<JavaAsyncParser.AwaitExpressionContext> awaits, boolean cancellable) {
 
         AsyncMethod build() {
             return new AsyncMethod(declaration, asyncModifiers, name, parameters, resultType, effectiveVoid(), body,
-                    returns, awaits);
+                    returns, awaits, cancellable);
         }
 
         /**
@@ -114,9 +114,13 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             return;
         }
         Token async = ctx.ASYNC().getSymbol();
+        if (ctx.asyncOption() != null) {
+            error(DiagnosticCode.CANCELLABLE_ON_LAMBDA, ctx.asyncOption().getStart(),
+                    "an async lambda cannot be declared 'async(cancellable)'; only async methods can");
+        }
         checkReservedIdentifiers(ctx.lambdaParameters().getStart(), ctx.lambdaBody().getStop());
         Draft draft = new Draft(ctx, List.of(async), async, ctx.lambdaParameters(), ctx.lambdaBody(), null, false,
-                new ArrayList<>(), new ArrayList<>());
+                new ArrayList<>(), new ArrayList<>(), false);
         methods.add(draft);
         methodsByBody.put(ctx.lambdaBody(), draft);
     }
@@ -177,6 +181,20 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         if (asyncTokens.isEmpty() || method == null) {
             return; // non-methods are reported by enterClassOrInterfaceModifier
         }
+        boolean cancellable = false;
+        for (Token async : asyncTokens) {
+            JavaAsyncParser.AsyncOptionContext option = AsyncMethod.optionOf(member, async);
+            if (option == null) {
+                continue;
+            }
+            if (option.identifier().getText().equals("cancellable")) {
+                cancellable = true;
+            } else {
+                error(DiagnosticCode.ASYNC_UNKNOWN_OPTION, option.identifier().getStart(),
+                        "'" + option.identifier().getText() + "' is not an option of 'async'; the only one is"
+                                + " 'cancellable', as in 'async(cancellable)'");
+            }
+        }
         for (Token repeated : asyncTokens.subList(1, asyncTokens.size())) {
             error(DiagnosticCode.ASYNC_REPEATED, repeated, "repeated modifier 'async'");
         }
@@ -206,7 +224,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         }
         boolean voidResult = VOID_NAMES.contains(textWithout(result, JavaAsyncParser.AnnotationContext.class));
         Draft draft = new Draft(member, asyncTokens, method.name(), method.parameters(), method.body(),
-                sourceText(result), voidResult, new ArrayList<>(), new ArrayList<>());
+                sourceText(result), voidResult, new ArrayList<>(), new ArrayList<>(), cancellable);
         methods.add(draft);
         methodsByBody.put(method.body(), draft);
     }
