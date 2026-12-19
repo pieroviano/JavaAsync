@@ -33,7 +33,8 @@ jobs:
           cache: npm
           cache-dependency-path: vscode/package-lock.json
       - name: Build and install the Java modules (the tests use the Maven plugin from the local repository)
-        run: ./mvnw --batch-mode install -DskipTests -Dinvoker.skip=true
+        # On Windows the wrapper's sh script fails its checksum check of the Maven download; mvnw.cmd does not.
+        run: ${{ runner.os == 'Windows' && './mvnw.cmd' || './mvnw' }} --batch-mode install -DskipTests -Dinvoker.skip=true
       - name: Install the npm dependencies
         working-directory: vscode
         run: npm ci
@@ -85,7 +86,8 @@ jobs:
           java-version: '25'
           cache: maven
       - name: Install the compiler into the local Maven repository (the plugin depends on it)
-        run: ./mvnw --batch-mode install -DskipTests -Dinvoker.skip=true -pl javaasync-compiler,javaasync-smap -am
+        # On Windows the wrapper's sh script fails its checksum check of the Maven download; mvnw.cmd does not.
+        run: ${{ runner.os == 'Windows' && './mvnw.cmd' || './mvnw' }} --batch-mode install -DskipTests -Dinvoker.skip=true -pl javaasync-compiler,javaasync-smap -am
       - name: Test the plugin (Gradle TestKit)
         working-directory: javaasync-gradle-plugin
         run: ./gradlew --no-daemon test

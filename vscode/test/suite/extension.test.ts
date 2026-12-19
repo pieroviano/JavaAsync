@@ -159,7 +159,12 @@ describe('JavaAsync extension', function () {
     const javaDoc = await vscode.workspace.openTextDocument(main);
     await vscode.window.showTextDocument(javaDoc);
 
-    // The Java server is slow to import the project: a deliberate error proves that it has looked at the file.
+    // Edits made before the Java server has imported the project are not checked again, so wait for it first.
+    const java = vscode.extensions.getExtension('redhat.java');
+    assert.ok(java, 'redhat.java is not installed');
+    const javaApi = (await java.activate()) as { serverReady?: () => Promise<unknown> };
+    await javaApi.serverReady?.();
+    // A deliberate error proves that the Java server has looked at the file.
     const mainText = javaDoc.getText();
     await replaceAll(main, mainText.replace('System.out.println', 'int x = "text"; System.out.println'));
     await waitFor('the Java server to check Main.java', () => errors(main).find((d) => d.message.includes('String')), 180000, () => JSON.stringify(vscode.languages.getDiagnostics(main).map((d) => d.message)));

@@ -32,7 +32,9 @@ function prepareExtensionsDir(dir: string): void {
 
 async function main(): Promise<void> {
   // The real path: the Java server reports diagnostics under it, not under a short 8.3 name.
-  const work = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'javaasync-vscode-test-')));
+  // macOS: VS Code puts a socket in the user data folder, and the long $TMPDIR exceeds the socket path limit.
+  const base = process.platform === 'darwin' ? '/tmp' : os.tmpdir();
+  const work = fs.realpathSync.native(fs.mkdtempSync(path.join(base, 'javaasync-vscode-test-')));
   const workspace = path.join(work, 'maven-project');
   fs.cpSync(path.join(root, 'test-fixtures', 'maven-project'), workspace, { recursive: true });
   const extensionsDir = path.join(work, 'extensions');
