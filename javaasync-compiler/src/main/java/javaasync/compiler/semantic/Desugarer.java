@@ -5,13 +5,15 @@ import java.util.Set;
 import javaasync.compiler.analysis.AsyncMethod;
 import javaasync.compiler.parse.ParsedUnit;
 import javaasync.grammar.JavaAsyncParser;
+import javaasync.grammar.JavaAsyncParserBase;
 import org.antlr.v4.runtime.Token;
 
 /**
  * Builds the plain-Java view of a JavaAsync file that javac attributes (language spec, section 10):
  * <ul>
  *   <li>{@code async} is removed;</li>
- *   <li>{@code await e} becomes {@code javaasync$.Await.await(e)}, typed {@code T} for a
+ *   <li>{@code await e} becomes {@code javaasync$.Await.await(e)}, and {@code await e on x} becomes
+ *       {@code javaasync$.Await.await(e, x)}, typed {@code T} for a
  *       {@code CompletionStage<? extends T>} and declared to throw {@code Throwable};</li>
  *   <li>{@code return e;} becomes {@code return javaasync$.Await.result(e);}, which checks {@code e} against the
  *       result type; in a {@code Void} method {@code return;} becomes {@code return null;};</li>
@@ -33,6 +35,11 @@ final class Desugarer {
                 }
 
                 public static <T> T await(java.util.concurrent.CompletionStage<? extends T> stage) throws Throwable {
+                    throw new UnsupportedOperationException();
+                }
+
+                public static <T> T await(java.util.concurrent.CompletionStage<? extends T> stage,
+                                          java.util.concurrent.Executor executor) throws Throwable {
                     throw new UnsupportedOperationException();
                 }
 
@@ -110,7 +117,14 @@ final class Desugarer {
             for (JavaAsyncParser.AwaitExpressionContext a : m.awaits()) {
                 Token await = a.AWAIT().getSymbol();
                 map.replace(await.getStartIndex(), await.getStopIndex() + 1, HELPER_CLASS + ".await(");
-                map.insert(a.expression().getStop().getStopIndex() + 1, ")");
+                var on = JavaAsyncParserBase.onClauseOf(a);
+                if (on == null) {
+                    map.insert(a.expression().getStop().getStopIndex() + 1, ")");
+                } else {
+                    Token onToken = on.ON().getSymbol();
+                    map.replace(onToken.getStartIndex(), onToken.getStopIndex() + 1, ",");
+                    map.insert(on.expression(1).getStop().getStopIndex() + 1, ")");
+                }
             }
         }
         return map;

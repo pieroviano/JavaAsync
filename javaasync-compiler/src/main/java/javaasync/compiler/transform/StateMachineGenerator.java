@@ -592,8 +592,8 @@ public final class StateMachineGenerator {
     }
 
     private void expressionStatement(ExpressionContext e) {
-        if (e instanceof AwaitExpressionContext a) {
-            expr(a); // the result is not used
+        if (e instanceof AwaitExpressionContext || e instanceof JavaAsyncParser.AwaitOnExpressionContext) {
+            expr(e); // the result is not used
             return;
         }
         line(expr(e) + ";");
@@ -1437,7 +1437,19 @@ public final class StateMachineGenerator {
             return render(e);
         }
         if (e instanceof AwaitExpressionContext a) {
-            return await(a, expr(a.expression()));
+            return await(a, expr(a.expression()), null);
+        }
+        if (e instanceof JavaAsyncParser.AwaitOnExpressionContext on) {
+            AwaitExpressionContext a = (AwaitExpressionContext) on.expression(0);
+            String operand = expr(a.expression());
+            ExpressionContext executor = on.expression(1);
+            if (containsAwait(executor)) {
+                // The executor is evaluated after the operand: keep the operand's value across its awaits.
+                String temp = temp(a.expression());
+                line(temp + " = " + operand + ";");
+                operand = temp;
+            }
+            return await(a, operand, expr(executor));
         }
         if (e instanceof JavaAsyncParser.TernaryExpressionContext t) {
             return conditional(t);
@@ -1484,7 +1496,8 @@ public final class StateMachineGenerator {
         return render(node);
     }
 
-    private String await(AwaitExpressionContext a, String operand) {
+    /** Emits an await; {@code executor} is the code of the executor of an {@code on} clause, or null. */
+    private String await(AwaitExpressionContext a, String operand, String executor) {
         int k = awaits++;
         Token at = a.AWAIT().getSymbol();
         Optional<String> type = model.awaitType(at);
@@ -1495,19 +1508,36 @@ public final class StateMachineGenerator {
         String result = field("$await" + k, t);
         int resume = label();
         line("java.util.concurrent.CompletionStage<? extends " + t + "> $stage = " + operand + ";");
-        gen("java.util.concurrent.atomic.AtomicBoolean $gate = new java.util.concurrent.atomic.AtomicBoolean();");
-        gen("$frame.$state = " + resume + "; // await, line " + at.getLine());
-        gen("$stage.whenComplete(($v, $e) -> {\n"
-                + INDENT + result + " = $v;\n"
-                + INDENT + "$frame.$error = $e;\n"
-                + INDENT + "if (!$gate.compareAndSet(false, true)) {\n"
-                + INDENT + INDENT + "$frame.$step.run();\n"
-                + INDENT + "}\n"
-                + "});");
-        gen("if (!$gate.compareAndSet(false, true)) {\n"
-                + INDENT + "continue $machine; // already complete: run the next state now\n"
-                + "}");
-        gen("return; // suspended: the callback runs the next state");
+        if (executor != null) {
+            line("java.util.concurrent.Executor $executor = " + executor + ";");
+            gen("java.util.Objects.requireNonNull($executor, \"the executor of 'await ... on'\");");
+            gen("$frame.$state = " + resume + "; // await on an executor, line " + at.getLine());
+            gen("$stage.whenComplete(($v, $e) -> {\n"
+                    + INDENT + result + " = $v;\n"
+                    + INDENT + "$frame.$error = $e;\n"
+                    + INDENT + "try {\n"
+                    + INDENT + INDENT + "$executor.execute($frame.$step);\n"
+                    + INDENT + "} catch (java.lang.Throwable $rejected) {\n"
+                    + INDENT + INDENT + "$frame.$error = $rejected;\n"
+                    + INDENT + INDENT + "$frame.$step.run();\n"
+                    + INDENT + "}\n"
+                    + "});");
+            gen("return; // suspended: the executor runs the next state");
+        } else {
+            gen("java.util.concurrent.atomic.AtomicBoolean $gate = new java.util.concurrent.atomic.AtomicBoolean();");
+            gen("$frame.$state = " + resume + "; // await, line " + at.getLine());
+            gen("$stage.whenComplete(($v, $e) -> {\n"
+                    + INDENT + result + " = $v;\n"
+                    + INDENT + "$frame.$error = $e;\n"
+                    + INDENT + "if (!$gate.compareAndSet(false, true)) {\n"
+                    + INDENT + INDENT + "$frame.$step.run();\n"
+                    + INDENT + "}\n"
+                    + "});");
+            gen("if (!$gate.compareAndSet(false, true)) {\n"
+                    + INDENT + "continue $machine; // already complete: run the next state now\n"
+                    + "}");
+            gen("return; // suspended: the callback runs the next state");
+        }
         terminated = true;
         begin(resume);
         gen("if ($frame.$error != null) {\n"
@@ -1612,6 +1642,9 @@ public final class StateMachineGenerator {
     }
 
     private Optional<String> rhsType(ExpressionContext rhs) {
+        if (rhs instanceof JavaAsyncParser.AwaitOnExpressionContext on) {
+            rhs = on.expression(0);
+        }
         if (rhs instanceof AwaitExpressionContext a) {
             return model.awaitType(a.AWAIT().getSymbol());
         }

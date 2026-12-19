@@ -127,8 +127,8 @@ shows them as `$frame.name`. Breakpoints can be set in `.jasync` files; see
 - See the [specification, section 11](docs/language-spec.md#11-current-implementation-state-machines)
   for the constructs that cannot contain `await` yet.
 - The method body continues on the thread that completes the awaited stage. Awaiting
-  a stage does not move the method to another executor
-  ([details](docs/interop.md#threads-where-code-after-await-runs)).
+  a stage does not move the method to another executor; write `await e on executor`
+  to continue on one ([details](docs/interop.md#threads-where-code-after-await-runs)).
 - Cancelling the returned future does not stop the method body. Pass a
   cancellation signal instead ([pattern](docs/interop.md#cancellation)).
 - Input syntax is Java 17. Later syntax is accepted where the grammar supports it,

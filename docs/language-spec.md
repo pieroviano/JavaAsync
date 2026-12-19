@@ -27,7 +27,11 @@ public async CompletableFuture<String> getDataAsync() {
 - `await e` is a unary prefix operator with the precedence of the other unary
   operators: `await a.b()` is `await (a.b())`, and `await f() + 1` is
   `(await f()) + 1`.
-- Both are **contextual keywords**. Existing code that uses them as names keeps
+- `await e on x` resumes the method on the executor `x` (section 5). `on` binds
+  like the operand of `await`: `await f() on pool + 1` is
+  `(await f() on pool) + 1`, and `await a.b() on c.d()` takes the operands
+  `a.b()` and `c.d()`.
+- These are **contextual keywords**. Existing code that uses them as names keeps
   working:
   - `async` is a modifier only in a modifier position; elsewhere it is an identifier.
   - `await` is the operator only inside the body of an `async` method, including
@@ -35,6 +39,10 @@ public async CompletableFuture<String> getDataAsync() {
     any class declared inside the body, it is an identifier. Inside an async
     body, `await(x)` is the operator applied to `(x)`; to call a method named
     `await` there, qualify it: `this.await(x)`.
+  - `on` is a keyword only between the operand of an `await` and its executor.
+    Everywhere else it is an identifier, so variables, fields and methods named
+    `on` keep working. Using `on` after an expression that is not an `await`
+    operand is JA1012.
 - Types named `async` or `await` are not supported.
 
 ## 3. Async methods (enforced)
@@ -62,6 +70,8 @@ normally without returning; violations are reported as JA0002.
   `java.util.concurrent.CompletionStage<? extends T>`. This includes
   `CompletableFuture<T>` and any library type that implements `CompletionStage`.
   The expression has type `T` (enforced, JA0002).
+- In `await e on x`, `x` must be assignable to `java.util.concurrent.Executor`
+  (enforced by `javac`, JA0002). `e` is evaluated, then `x`, left to right.
 - Not allowed (enforced):
   - inside a lambda, even within an async method (JA1009); async lambdas are not
     supported;
@@ -80,11 +90,21 @@ normally without returning; violations are reported as JA0002.
 - If the awaited stage is already complete, execution continues immediately on
   the same thread.
 - Otherwise the rest of the method runs on the thread that completes the stage, as
-  a non-`Async` completion callback. JavaAsync never switches executors on its
-  own. Awaiting a stage that completes on an executor does not guarantee that the
-  method continues there: the stage may already be complete when it is awaited.
-  Code that must run on an executor is submitted to it, and its result awaited
-  ([interop guide](interop.md#threads-where-code-after-await-runs)).
+  a non-`Async` completion callback. JavaAsync switches executors only where `on`
+  is written. Awaiting a stage that completes on an executor does not guarantee
+  that the method continues there: the stage may already be complete when it is
+  awaited ([interop guide](interop.md#threads-where-code-after-await-runs)).
+- `await e on x` always resumes as a task submitted to `x` (`x.execute(step)`), also
+  when the stage is already complete, so the method always suspends at that
+  point and each such await costs one task. Special cases:
+  - `x` is `null`: the `await` throws `NullPointerException` before it registers
+    anything, so `catch` and `finally` see it;
+  - `x.execute` throws, for example `RejectedExecutionException`: the method
+    resumes on the thread that completed the stage and the `await` throws that
+    exception, so `catch` and `finally` behave normally and the method's future
+    still completes;
+  - the stage fails: the original exception is unwrapped as for a plain `await`,
+    and is thrown on the executor's thread.
 - Loops whose awaits complete immediately must run in constant stack depth: the
   state machine iterates rather than recursing on completed stages.
 - The returned future completes exactly once.
@@ -129,8 +149,9 @@ options that were considered for later versions.
 ## 9. Not in the first release
 
 Async lambdas, asynchronous streams, `CompletionStage<T>` or other types as the
-declared return type, custom continuation executors, cancellation tokens, and a
-virtual-thread backend.
+declared return type, cancellation tokens, and a virtual-thread backend.
+Continuations that switch executors are written with `await e on x`
+(section 5).
 
 ## 10. Implementation note: type attribution
 
@@ -139,7 +160,9 @@ system. It builds a *desugared view* of all input files in which:
 
 - `async` is removed;
 - each `await e` becomes a call to a generic helper
-  `static <T> T await(CompletionStage<? extends T> s) throws Throwable`;
+  `static <T> T await(CompletionStage<? extends T> s) throws Throwable`, and each
+  `await e on x` a call to its overload with an `Executor` parameter, so that
+  `javac` checks both operands;
 - each `return e;` becomes `return result(e);` with a helper
   `static <T> CompletableFuture<T> result(T value)`, and in a `Void` method
   `return;` becomes `return null;`;
@@ -194,6 +217,11 @@ by name.
   registered. An `AtomicBoolean` decides whether the registering thread continues
   (the stage was already complete: the loop runs the next state, in constant stack
   depth) or the callback resumes, so exactly one of them continues.
+  `await e on x` evaluates the operand and the executor, checks the executor for
+  `null`, and registers a callback that calls `x.execute(step)`. There is no
+  `AtomicBoolean`: the method always returns at that point. If `execute` throws,
+  the callback stores the exception as the failure of the await and runs the
+  step itself.
 - **Exceptions.** Every state belongs to a region. The catch clause of the step
   sends an exception to its region's handler: a state that tests the `catch`
   clauses in order, or the entry of a `finally` with a pending completion (normal,
@@ -226,5 +254,5 @@ for them, as in Java.
 | JA0001 | Syntax error |
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
-| JA1001–JA1011 | Async/await rules, sections 3–4 |
+| JA1001–JA1012 | Async/await rules, sections 3–4 (JA1012: `on` that does not follow the operand of an `await`) |
 | JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired) |

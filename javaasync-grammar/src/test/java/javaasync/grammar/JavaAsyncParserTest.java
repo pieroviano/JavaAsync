@@ -119,6 +119,29 @@ class JavaAsyncParserTest {
     }
 
     @Test
+    void onClauseBindsAtUnaryPrecedence() {
+        Parsing p = Parsing.parseClean(inClass("""
+                async CompletableFuture<Integer> m(Executor pool) { return await f() on pool + 1; }
+                """));
+
+        var on = p.find(JavaAsyncParser.AwaitOnExpressionContext.class);
+        assertEquals(1, on.size());
+        assertEquals("awaitf()onpool", on.get(0).getText());
+        assertEquals("pool", on.get(0).expression(1).getText());
+        assertTrue(on.get(0).expression(0) instanceof AwaitExpressionContext);
+        assertEquals(1, p.find(JavaAsyncParser.BinaryOperatorExpressionContext.class).size());
+    }
+
+    @Test
+    void onIsAnIdentifierEverywhereElse() {
+        Parsing.parseClean(inClass("""
+                int on = 1;
+                int m(int on) { return on + on; }
+                async CompletableFuture<Integer> n() { int on = await f(); return on + on; }
+                """));
+    }
+
+    @Test
     void awaitStatementOutsideAsyncMethodIsASyntaxError() {
         Parsing p = Parsing.parse(inClass("""
                 CompletableFuture<Void> m() { await f(); }

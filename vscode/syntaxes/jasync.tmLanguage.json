@@ -9,6 +9,7 @@
     "L:source.jasync - (comment | string | meta.embedded.block.javadoc)": {
       "patterns": [
         { "include": "#async-modifier" },
+        { "include": "#await-on-clause" },
         { "include": "#await-operator" }
       ]
     }
@@ -18,6 +19,15 @@
       "comment": "async before a method's other modifiers, type or type parameters; not a name used in an expression",
       "match": "(?<![\\w$.])async(?![\\w$])(?=\\s+[A-Za-z_$<@]|\\s*$)",
       "name": "storage.modifier.async.jasync"
+    },
+    "await-on-clause": {
+      "comment": "await e on x: await and on are keywords; the operand between them keeps the Java highlighting",
+      "match": "(?<![\\w$.])(await)(?![\\w$])((?:[^;\"'/{}]|\"[^\"]*\"|'[^']*')*?)\\s(on)(?![\\w$])(?=\\s+[\\w$(\"'!~+\\-\\[{@])",
+      "captures": {
+        "1": { "name": "keyword.control.await.jasync" },
+        "2": { "patterns": [{ "include": "$self" }] },
+        "3": { "name": "keyword.control.await.jasync" }
+      }
     },
     "await-operator": {
       "comment": "await followed by the operand; not a name that is assigned, called without space or accessed",

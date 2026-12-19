@@ -62,6 +62,17 @@ describe('TextMate grammar', function () {
     assert.ok(awaits.every((t) => t.scopes.includes('keyword.control.await.jasync')));
   });
 
+  it('scopes on after the operand of an await, and nowhere else', () => {
+    const lines = tokenize('class A {\n  void f() {\n    var x = await fetch(1) on pool;\n    int on = 1;\n    foo(on, on);\n  }\n}');
+    const keyword = (t: Token) => t.scopes.includes('keyword.control.await.jasync');
+    const ons = lines[2].filter((t) => t.text === 'on');
+    assert.strictEqual(ons.length, 1, JSON.stringify(lines[2]));
+    assert.ok(keyword(ons[0]), JSON.stringify(lines[2]));
+    assert.ok(lines.slice(3).flat().every((t) => !keyword(t)), JSON.stringify(lines.slice(3)));
+    assert.ok(lines[2].some((t) => t.text === 'await' && t.scopes.includes('keyword.control.await.jasync')));
+    assert.ok(lines[2].some((t) => t.text === 'fetch' && t.scopes.some((s) => s.startsWith('entity.name.function'))), JSON.stringify(lines[2]));
+  });
+
   it('keeps Java highlighting', () => {
     const lines = tokenize('class A {\n  String s = "x";\n}');
     assert.ok(scopesOf(lines, 'class')?.some((s) => s.startsWith('storage.modifier.java')), JSON.stringify(lines[0]));

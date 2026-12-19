@@ -105,6 +105,27 @@ class SourceMapTest {
     }
 
     @Test
+    void awaitOnExecutorIsMappedToItsLine() {
+        CompilationResult r = compile("T.jasync", """
+                import java.util.concurrent.CompletableFuture;
+                import java.util.concurrent.Executor;
+
+                class T {
+                    async CompletableFuture<String> m(CompletableFuture<String> f, Executor ex) {
+                        String a = "x";
+                        String b = await f
+                                on ex;
+                        return a + b;
+                    }
+                }
+                """);
+
+        assertWellFormed(r);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(7, map.sourceLine(generatedLine(r, "$executor.execute($frame.$step);")));
+    }
+
+    @Test
     void equivalenceScenariosAreFullyMappedAndKeepTheirLines() {
         CompilationResult r = compile("Case.jasync", EquivalenceTest.sourceText());
         assertWellFormed(r);

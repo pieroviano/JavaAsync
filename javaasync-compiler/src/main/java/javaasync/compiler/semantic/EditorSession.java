@@ -230,7 +230,8 @@ public final class EditorSession {
                 for (var await : m.awaits()) {
                     if (await.AWAIT().getSymbol().getStartIndex() == start) {
                         // An error in the call that stands for 'await': it is about the whole expression.
-                        end = Math.min(await.getStop().getStopIndex() + 1, text.length());
+                        var on = javaasync.grammar.JavaAsyncParserBase.onClauseOf(await);
+                        end = Math.min((on != null ? on : await).getStop().getStopIndex() + 1, text.length());
                     }
                 }
             }
@@ -617,7 +618,10 @@ public final class EditorSession {
             }
             for (var a : m.awaits()) {
                 var t = a.AWAIT().getSymbol();
-                if (offset < t.getStartIndex() || offset > t.getStopIndex() + 1) {
+                var onClause = javaasync.grammar.JavaAsyncParserBase.onClauseOf(a);
+                boolean atOn = onClause != null && offset >= onClause.ON().getSymbol().getStartIndex()
+                        && offset <= onClause.ON().getSymbol().getStopIndex() + 1;
+                if (!atOn && (offset < t.getStartIndex() || offset > t.getStopIndex() + 1)) {
                     continue;
                 }
                 int derived = v.map.toDerived(t.getStartIndex());
@@ -884,6 +888,12 @@ public final class EditorSession {
                     var t = a.AWAIT().getSymbol();
                     Range r = new Range(t.getStartIndex(), t.getStopIndex() + 1);
                     byRange.put(r, new SemanticToken(r, "keyword", Set.of()));
+                    var on = javaasync.grammar.JavaAsyncParserBase.onClauseOf(a);
+                    if (on != null) {
+                        var o = on.ON().getSymbol();
+                        Range or = new Range(o.getStartIndex(), o.getStopIndex() + 1);
+                        byRange.put(or, new SemanticToken(or, "keyword", Set.of()));
+                    }
                 }
             }
         }

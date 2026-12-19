@@ -53,6 +53,7 @@ public abstract class JavaAsyncParserBase extends Parser {
             case JavaAsyncParser.VAR:
             case JavaAsyncParser.ASYNC:
             case JavaAsyncParser.AWAIT:
+            case JavaAsyncParser.ON:
                 break;
             default:
                 return true;
@@ -63,6 +64,12 @@ public abstract class JavaAsyncParserBase extends Parser {
     /** {@code await} is the await operator: the parser is inside the body of an {@code async} method. */
     public boolean isAwaitKeyword() {
         return isInAsyncMethodBody(getContext());
+    }
+
+    /** The {@code on} clause of {@code await e on x} whose await is {@code await}, or null. */
+    public static JavaAsyncParser.AwaitOnExpressionContext onClauseOf(JavaAsyncParser.AwaitExpressionContext await) {
+        return await.parent instanceof JavaAsyncParser.AwaitOnExpressionContext on && on.expression(0) == await
+                ? on : null;
     }
 
     /** {@code await} is an ordinary identifier: the parser is not inside the body of an {@code async} method. */

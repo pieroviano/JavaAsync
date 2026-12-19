@@ -77,6 +77,7 @@ NATIVE       : 'native';
 NEW          : 'new';
 NON_SEALED : 'non-sealed';
 OPEN       : 'open';
+ON         : 'on'; // JavaAsync: contextual keyword after the operand of an await, also a valid identifier
 OPENS      : 'opens';
 PACKAGE      : 'package';
 PERMITS    : 'permits';

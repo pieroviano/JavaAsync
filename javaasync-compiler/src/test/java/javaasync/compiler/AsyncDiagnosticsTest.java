@@ -60,6 +60,45 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
+    void awaitOnExecutorIsSupportedAndTypeChecked() {
+        assertEquals(List.of(), codes("""
+                async CompletableFuture<String> m(java.util.concurrent.Executor ex) {
+                    String s = await f() on ex;
+                    int on = 1;
+                    return s + on + (await f() on ex) + await f() on ex;
+                }
+                """));
+        assertEquals(List.of("JA0002 2 await"), codes("""
+                async CompletableFuture<String> m(String notAnExecutor) {
+                    return await f() on notAnExecutor;
+                }
+                """));
+    }
+
+    @Test
+    void onWithoutAwaitIsReported() {
+        assertEquals(List.of("JA1012 2 on"), codes("""
+                async CompletableFuture<String> m(java.util.concurrent.Executor ex) {
+                    return g("a", "b") on ex;
+                }
+                """));
+        assertEquals(List.of("JA1012 2 on"), codes("""
+                String m(java.util.concurrent.Executor ex) {
+                    return g("a", "b") on ex;
+                }
+                """));
+    }
+
+    @Test
+    void awaitOnInsideALambdaIsStillReported() {
+        assertEquals(List.of("JA1009 2 await"), codes("""
+                async CompletableFuture<Void> m(java.util.concurrent.Executor ex) {
+                    Runnable r = () -> { await f() on ex; };
+                }
+                """));
+    }
+
+    @Test
     void recordPatternVariablesAcrossAwaitAreNotSupportedYet() {
         assumeTrue(Runtime.version().feature() >= 21, "pattern switches and record patterns need Java 21");
         assertEquals(List.of("JA9006 9 s"), codes("""

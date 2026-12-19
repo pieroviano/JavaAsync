@@ -40,7 +40,7 @@ default that is `ForkJoinPool.commonPool()`.
 
 [`Threads.jasync`](../examples/interop/Threads.jasync)
 
-JavaAsync never chooses an executor:
+JavaAsync chooses an executor only where you write `on` (see below):
 
 1. The method body runs on the caller's thread until the first `await` of a stage
    that is not yet complete. The method then returns its future.
@@ -57,7 +57,28 @@ looks as if it should continue on `executor`. If the task finishes before the
 await registers its callback, the stage is already complete, and rule 2 applies:
 the method continues on the current thread. The outcome depends on timing.
 
-To run code on a particular executor, submit that code to it and await the result:
+To continue on a particular executor, name it with `on`:
+
+```java
+Model model = await loadModel() on uiExecutor;
+render(model); // runs as a task on uiExecutor, even if loadModel() was already complete
+```
+
+`await e on x` evaluates `e`, then `x`, and always resumes the method as a task
+submitted to `x`. The method suspends at that point even when the stage is
+already complete, so the guarantee does not depend on timing. Each such await
+costs one task. Awaits without `on` after it continue on whichever thread runs
+the method then, which is the executor's thread when the awaited stage is
+complete. Failures:
+
+- A `null` executor makes the `await` throw `NullPointerException`.
+- If `x.execute` throws (for example `RejectedExecutionException`), the method
+  resumes on the thread that completed the stage and the `await` throws that
+  exception, so `catch` and `finally` run and the future completes.
+- If the stage fails, the original exception is rethrown, as for a plain `await`.
+
+To run a computation on a particular executor, submit that code to it and await
+the result:
 
 ```java
 String rendered = await CompletableFuture.supplyAsync(() -> render(model), uiExecutor);

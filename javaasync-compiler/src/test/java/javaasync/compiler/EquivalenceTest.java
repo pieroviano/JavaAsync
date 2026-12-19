@@ -994,6 +994,12 @@ class EquivalenceTest {
                 private Ref() {
                 }
 
+                public static <T> T await(CompletionStage<? extends T> stage, java.util.concurrent.Executor executor)
+                        throws Throwable {
+                    java.util.Objects.requireNonNull(executor);
+                    return await(stage);
+                }
+
                 public static <T> T await(CompletionStage<? extends T> stage) throws Throwable {
                     try {
                         return stage.toCompletableFuture().join();
@@ -1028,7 +1034,13 @@ class EquivalenceTest {
             }
             for (JavaAsyncParser.AwaitExpressionContext a : m.awaits()) {
                 w.replace(a.AWAIT().getSymbol(), "Ref.await(");
-                w.insertAfter(a.expression().getStop(), ")");
+                var on = javaasync.grammar.JavaAsyncParserBase.onClauseOf(a);
+                if (on == null) {
+                    w.insertAfter(a.expression().getStop(), ")");
+                } else {
+                    w.replace(on.ON().getSymbol(), ",");
+                    w.insertAfter(on.expression(1).getStop(), ")");
+                }
             }
         }
         return w.getText();

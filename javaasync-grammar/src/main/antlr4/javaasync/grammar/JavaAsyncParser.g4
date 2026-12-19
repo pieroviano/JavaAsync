@@ -504,6 +504,7 @@ identifier
     | VAR
     | ASYNC                                // JavaAsync
     | { this.isAwaitIdentifier() }? AWAIT  // JavaAsync: 'await' is an identifier outside async method bodies
+    | ON                                   // JavaAsync: contextual, an operator only between an await and an executor
     ;
 
 typeIdentifier // Identifiers that are not restricted for type declarations
@@ -519,6 +520,7 @@ typeIdentifier // Identifiers that are not restricted for type declarations
     | WITH
     | TRANSITIVE
     | WHEN
+    | ON
     ;
 
 localTypeDeclaration
@@ -640,6 +642,10 @@ expression
     | prefix = ('+' | '-' | '++' | '--' | '~' | '!') expression     #UnaryOperatorExpression
     // JavaAsync: 'await' is a unary prefix operator inside async method bodies
     | { this.isAwaitKeyword() }? AWAIT expression                   #AwaitExpression
+    // JavaAsync: 'on' is a contextual keyword, recognized only after an await in an async method body. It is a
+    // binary operator one level below 'await', so that 'await f() on pool + 1' is '(await f() on pool) + 1'.
+    // The validator requires the left operand to be an await. Without a predicate, so that prediction stays simple.
+    | expression ON expression                                       #AwaitOnExpression
 
     // Level 13 Cast and object creation
     | '(' annotation* typeType ('&' typeType)* ')' expression       #CastExpression
