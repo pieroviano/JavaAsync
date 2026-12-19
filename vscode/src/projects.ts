@@ -91,6 +91,11 @@ export class ProjectSync implements vscode.Disposable {
         try {
           const result = await api.getClasspaths(vscode.Uri.file(group[0]).toString(), { scope: 'test' });
           config.classPath = [...(result.classpaths ?? []), ...(result.modulepaths ?? [])];
+          // The folders on the class path are the build output of the project (and of the projects it depends on).
+          const folders = config.classPath.filter((p) => isDirectory(p));
+          if (folders.length > 0) {
+            config.outputFolders = folders;
+          }
         } catch (e) {
           this.output.appendLine(`No class path for ${dir}: ${e}`);
         }
@@ -172,6 +177,14 @@ export class ProjectSync implements vscode.Disposable {
       clearTimeout(this.timer);
     }
     this.subscriptions.forEach((s) => s.dispose());
+  }
+}
+
+function isDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
   }
 }
 

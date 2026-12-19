@@ -8,6 +8,8 @@ export interface ProjectConfig {
   generatedRoot?: string;
   testGeneratedRoot?: string;
   javaSourceRoots?: string[];
+  /** Class output folders of the Java build; the debugger's SMAP is written into the classes there. */
+  outputFolders?: string[];
 }
 
 export interface LineParams {
@@ -28,11 +30,17 @@ export interface GenerateAllResult {
   failedUris: string[];
 }
 
+export interface InjectSmapResult {
+  /** Class files that got a new SMAP. */
+  classes: number;
+}
+
 export const Methods = {
   configure: 'javaasync/configure',
   generateAll: 'javaasync/generateAll',
   generatedLocation: 'javaasync/generatedLocation',
   sourceLocation: 'javaasync/sourceLocation',
+  injectSmap: 'javaasync/injectSmap',
 } as const;
 
 /** The first lines of a generated file carry `// @javaasync-generated source=Name.jasync`. */

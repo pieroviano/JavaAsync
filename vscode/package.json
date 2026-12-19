@@ -137,6 +137,17 @@
           "default": true,
           "markdownDescription": "Write the generated Java when a `.jasync` file without errors is saved. The server always does it; turn this off to only get diagnostics (`JavaAsync: Regenerate All` still generates)."
         },
+        "javaasync.debug.injectBeforeLaunch": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Before a Java launch or debug session, build the workspace and write the debugging line map (SMAP) of the generated files into the compiled classes, so that breakpoints in `.jasync` files bind."
+        },
+        "javaasync.debug.openSourceWhenStoppedInGenerated": {
+          "type": "string",
+          "enum": ["auto", "ask", "never"],
+          "default": "auto",
+          "markdownDescription": "When the program stops in a generated Java file (a class without the line map), open the matching line of the `.jasync` file: `auto`, `ask` first, or `never`."
+        },
         "javaasync.generatedFolder.addToSourcePaths": {
           "type": "boolean",
           "default": true,

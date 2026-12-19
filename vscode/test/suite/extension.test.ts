@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { JavaAsyncApi } from '../../src/extension';
+import { StopWatcher, FrameInfo } from '../../src/debugMapping';
 import { GeneratedCodeLensProvider } from '../../src/generated';
 
 const workspace = process.env.JAVAASYNC_TEST_WORKSPACE as string;
@@ -219,6 +220,47 @@ describe('JavaAsync extension', function () {
     const labels = completions.items.map((i) => (typeof i.label === 'string' ? i.label : i.label.label));
     assert.ok(labels.includes('toUpperCase') && labels.includes('length'), labels.slice(0, 20).join(','));
     assert.ok(!labels.includes('prefix'));
+  });
+
+  it('stops at a breakpoint set in a .jasync file, in the .jasync source', async function () {
+    if (!vscode.extensions.getExtension('vscjava.vscode-java-debug')) {
+      this.skip();
+    }
+    await api.whenRunning();
+    const doc = await vscode.workspace.openTextDocument(greeter);
+    await vscode.window.showTextDocument(doc);
+    assert.ok(await doc.save() || !doc.isDirty);
+    await waitFor('the generated file', () => fs.existsSync(generated));
+    const line = original.split('\n').findIndex((l) => l.includes('return prefix + name;'));
+    const breakpoint = new vscode.SourceBreakpoint(new vscode.Location(greeter, new vscode.Position(line, 0)));
+    vscode.debug.addBreakpoints([breakpoint]);
+
+    const frames: FrameInfo[] = [];
+    const tracker = vscode.debug.registerDebugAdapterTrackerFactory('java', {
+      createDebugAdapterTracker: () => {
+        const watcher = new StopWatcher();
+        return {
+          onDidSendMessage: (m: unknown) => {
+            const frame = watcher.onMessage(m);
+            if (frame) {
+              frames.push(frame);
+            }
+          },
+        };
+      },
+    });
+    try {
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      const started = await vscode.debug.startDebugging(folder, { type: 'java', name: 'JavaAsync test', request: 'launch', mainClass: 'demo.Main' });
+      assert.ok(started, 'the debug session started');
+      const top = await waitFor('the program to stop at the breakpoint', () => frames[0], 120000, () => JSON.stringify(frames));
+      assert.strictEqual(top.path.toLowerCase().replace(/\\/g, '/'), greeter.fsPath.toLowerCase().replace(/\\/g, '/'));
+      assert.strictEqual(top.line, line + 1);
+    } finally {
+      tracker.dispose();
+      vscode.debug.removeBreakpoints([breakpoint]);
+      await vscode.debug.stopDebugging();
+    }
   });
 
   it('restarts the server on command', async () => {

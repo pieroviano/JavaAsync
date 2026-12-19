@@ -11,15 +11,22 @@ const root = path.resolve(__dirname, '..', '..');
 function prepareExtensionsDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
   const installed = path.join(os.homedir(), '.vscode', 'extensions');
-  const redhat = fs.existsSync(installed) ? fs.readdirSync(installed).filter((n) => n.startsWith('redhat.java-')).sort().pop() : undefined;
+  const find = (prefix: string) => (fs.existsSync(installed) ? fs.readdirSync(installed).filter((n) => n.startsWith(prefix)).sort().pop() : undefined);
+  const redhat = find('redhat.java-');
   if (!redhat) {
     throw new Error('redhat.java is not installed in ' + installed + ': install it first (code --install-extension redhat.java).');
   }
-  const link = path.join(dir, redhat);
-  try {
-    fs.symlinkSync(path.join(installed, redhat), link, 'junction');
-  } catch {
-    fs.cpSync(path.join(installed, redhat), link, { recursive: true });
+  // The Java debugger is needed only by the debugging test, which skips itself without it.
+  for (const name of [redhat, find('vscjava.vscode-java-debug-')]) {
+    if (!name) {
+      continue;
+    }
+    const link = path.join(dir, name);
+    try {
+      fs.symlinkSync(path.join(installed, name), link, 'junction');
+    } catch {
+      fs.cpSync(path.join(installed, name), link, { recursive: true });
+    }
   }
 }
 

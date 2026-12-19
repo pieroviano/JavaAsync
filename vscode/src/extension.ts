@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { LanguageClient } from 'vscode-languageclient/node';
+import { DebugSupport } from './debug';
 import { GeneratedCodeLensProvider, GeneratedFiles } from './generated';
 import { JdkInfo } from './jdk';
 import { ProjectSync } from './projects';
@@ -14,6 +15,8 @@ export interface JavaAsyncApi {
   whenRunning(): Promise<void>;
   /** Sends the project configuration to the server again. */
   configure(): Promise<void>;
+  /** Builds and writes the SMAP into the class files, as before a debug launch. */
+  prepareLaunch(): Promise<{ classes: number } | undefined>;
 }
 
 let manager: ServerManager | undefined;
@@ -24,7 +27,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<JavaAs
   manager = new ServerManager(context, output);
   const projects = new ProjectSync(context.workspaceState, output);
   const files = new GeneratedFiles(() => manager?.getClient());
-  context.subscriptions.push(manager, projects, files);
+  const debug = new DebugSupport(() => manager?.getClient(), output);
+  context.subscriptions.push(manager, projects, files, debug);
 
   let running: Promise<void>;
   let resolveRunning: () => void;
@@ -64,6 +68,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<JavaAs
     jdk: () => manager?.jdk,
     whenRunning: () => running,
     configure: () => projects.send(),
+    prepareLaunch: () => debug.prepareLaunch(),
   };
 }
 
