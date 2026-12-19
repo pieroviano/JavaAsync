@@ -37,7 +37,8 @@ public async CompletableFuture<String> getDataAsync() {
   lambda only when `->` follows.
 - `for (await T x : source) statement` consumes an asynchronous stream, a `java.util.concurrent.Flow.Publisher`
   (section 4b). `var` and modifiers such as `final` are allowed: `for (await final var x : source)`.
-- `yield return e;` emits an item in the body of an async method that returns `Flow.Publisher<T>` (section 4c).
+- `yield return e;` emits an item in the body of an async method that returns `Flow.Publisher<T>`, or of an async lambda
+  whose target returns one (section 4c).
 - `await e on x` resumes the method on the executor `x` (section 5). `on` binds
   like the operand of `await`: `await f() on pool + 1` is
   `(await f() on pool) + 1`, and `await a.b() on c.d()` takes the operands
@@ -71,7 +72,7 @@ public async CompletableFuture<String> getDataAsync() {
 | The return type is `CompletableFuture<T>` or `CompletionStage<T>` (simple or `java.util.concurrent.` qualified name), or `Flow.Publisher<T>` (section 4c), with a non-wildcard `T`; arrays, raw types, `void` and other types, including subclasses of `CompletableFuture` and other future types, are rejected | JA1004 |
 | No `throws` clause: exceptions are reported through the returned future (section 6) | JA1005 |
 | Not `synchronized`: the lock would be released at the first `await` | JA1006 |
-| With `T` = `Void`, `return;` only; reaching the end completes the future with `null`. In a method that returns `Flow.Publisher<T>`, `return;` only: items are emitted with `yield return` | JA1007 |
+| With `T` = `Void`, `return;` only; reaching the end completes the future with `null`. In a method that returns `Flow.Publisher<T>`, and in an async lambda with a `yield return` or a `Flow.Publisher` target, `return;` only: items are emitted with `yield return` | JA1007 |
 | With any other `T`, every `return` has a value | JA1008 |
 | Identifiers starting with `$` are not used in the parameters or body (they are reserved for the generated state machine) | JA1011 |
 
@@ -128,12 +129,13 @@ Supplier<CompletableFuture<Void>> job = async () -> {
 ```
 
 - **Target type.** The lambda's target must be a functional interface whose method
-  returns `CompletableFuture<T>` or `CompletionStage<T>` with a non-wildcard `T`:
+  returns `CompletableFuture<T>`, `CompletionStage<T>` or `Flow.Publisher<T>` with a non-wildcard `T` (a
+  `Flow.Publisher<T>` makes it a stream lambda, section 4c):
   `Supplier<CompletableFuture<T>>`, `Function<A, CompletionStage<T>>` (also the function
   of `thenCompose`), a user interface. `javac` infers `T`, also
   where the target is a generic method's parameter (`<R> run(Supplier<CompletableFuture<R>>)`).
   Any other target is JA1013, for example a `Consumer` (`list.forEach(async x -> ...)`)
-  or `Supplier<String>`.
+  or `Supplier<String>`. A lambda with a `yield return` needs a `Flow.Publisher<T>` target, also JA1013.
 - **Body.** As for a method: `return v;` completes the future with `v`; the body is
   checked as if it threw `Throwable`; `await` is not allowed in a `synchronized`
   block (JA1010) or in an ordinary lambda inside it (JA1009); identifiers that start
@@ -262,7 +264,48 @@ wildcard (JA1004). No runtime library is needed.
   `finally` blocks run, and nothing more is signalled, the exception included.
 - **With `for (await ...)`** (section 4b) the stream composes with other streams: leaving the loop cancels the
   producer, which runs its `finally` blocks.
-- Async lambdas that return a `Flow.Publisher` are not supported.
+- **Lambdas.** An async lambda whose target returns a `Flow.Publisher<T>` is a stream too (section 4d).
+
+## 4d. Async lambdas that produce streams
+
+```java
+Function<Flow.Publisher<Order>, Flow.Publisher<Invoice>> overdue = async orders -> {
+    for (await Order o : orders) {
+        if (o.isOverdue()) {
+            yield return await invoiceFor(o);
+        }
+    }
+};
+```
+
+[`StreamLambdas.jasync`](../examples/features/StreamLambdas.jasync)
+
+An async lambda whose target interface returns `Flow.Publisher<T>`, with a non-wildcard `T`, is a stream lambda.
+Each call of the lambda returns a new publisher, and each subscriber of it runs the body, from the start, as for a
+stream method (section 4c): the stream is cold, demand is respected, signals are never concurrent, and a cancel stops
+the body at its `yield return`, running `finally` blocks.
+
+- **How the kind is decided.** `javac` decides it, from the target type of the lambda, as it does for a lambda that
+  returns a `CompletableFuture`; the text of the body does not decide it. A lambda with a `yield return` needs a
+  `Flow.Publisher<T>` target (JA1013 otherwise: for example `Supplier<CompletableFuture<T>>`, `Supplier<String>`,
+  `Runnable`, or a `Flow.Publisher<?>`). A lambda with a `Flow.Publisher<T>` target and no `yield return` is a valid
+  empty stream: it completes at the first request.
+- **A block body.** The body of a stream lambda is a block. An expression body (`async () -> e`) whose target
+  returns a `Flow.Publisher` is JA1019: a stream cannot return a value, and an expression body would mean one.
+- **Inside the body.** The rules of section 4c apply: `yield return e;` emits an item (`e` must be assignable to `T`,
+  JA0002 otherwise), `return;` ends the stream, `return e;` is JA1007. `await`, `for (await ...)` and the other
+  statements work as in an async lambda. `yield return` in an ordinary lambda or a class inside the body is JA1017,
+  and `async(cancellable)` stays JA1015 (the subscription's `cancel()` is the way to stop a stream).
+- **The item type `T`** is the one of the target type, as `javac` attributed it, not a type that `javac` would
+  infer from the items. Where the target is a generic method's parameter (`<R> make(Supplier<Flow.Publisher<R>>)`), `R` comes
+  from the call, as for any lambda; with nothing else to infer it from, it is `Object`.
+- **Parameters.** The parameters of a stream lambda are read as effectively final inside the body: assigning to one
+  (`async n -> { while (n > 0) { yield return n--; } }`) is rejected by `javac` (JA0002, "local variables referenced from
+  a lambda expression must be final or effectively final"). Copy it to a local variable first.
+- **Captures and nesting.** A stream lambda inside an async method, a stream method or another async lambda has a
+  frame of its own, and reads the variables it captures by the rules of section 11. A stream lambda needs no enclosing
+  async body.
+
 
 ## 5. Execution
 
@@ -350,6 +393,8 @@ public async(cancellable) CompletableFuture<Report> build(List<Part> parts) { ..
   method's own future reaches the caller only at the first suspension, so a cancellation
   takes effect at the first await that follows it.
 - A cancellation after the future completed has no effect, as for any `CompletableFuture`.
+- A stream, a method or a lambda that returns a `Flow.Publisher`, does not take the option: the subscription's
+  `cancel()` stops it (JA1018 for a method, JA1015 for a lambda).
 - Generated code: the state that resumes after an await first tests
   `$result.isCancelled()`. A plain `async` method has no such test, so its generated code
   is unchanged.
@@ -364,8 +409,8 @@ public async(cancellable) CompletableFuture<Report> build(List<Part> parts) { ..
 
 ## 9. Not in this version
 
-Other return types than `CompletableFuture<T>`, `CompletionStage<T>` and `Flow.Publisher<T>`, async lambdas
-that produce streams, and a virtual-thread backend. Consuming a stream is `for (await T x : source)` (section 4b),
+Other return types than `CompletableFuture<T>`, `CompletionStage<T>` and `Flow.Publisher<T>`, `async(cancellable)` on
+lambdas, and a virtual-thread backend. Consuming a stream is `for (await T x : source)` (section 4b),
 producing one is `yield return` (section 4c).
 Continuations that switch executors are written with `await e on x`
 (section 5).
@@ -394,6 +439,13 @@ system. It builds a *desugared view* of all input files in which:
   statement is a `throw`, or an endless loop (`while (true)`, `for (;;)`) with no `break` in
   it, gets no such return, as in a method that does not return a value. An
   expression body `e` becomes `{ try { return result(e); } catch (Throwable t) ... }`.
+  Whether a lambda is a stream lambda is decided by its target, which `javac` attributes (section 4d). A lambda with a
+  `yield return` becomes `{ return stream(sink -> { try BODY catch ... }); }`, with helpers
+  `static <T> Flow.Publisher<T> stream(Body<T>)` and `Sink<T>` whose `emit(T)` stands for `yield return`: `javac`
+  infers the item type from the lambda's target, and checks each item against it. This is why the parameters of such a
+  lambda are effectively final in the body. The helpers `done()` and `probe()` return a type that is both a
+  `CompletableFuture` and a `Flow.Publisher`, so that a lambda without `yield return` is accepted for either target
+  (an empty stream); a `return e;` or an expression body with a `Flow.Publisher` target is then reported as JA1007 or JA1019.
   When `javac` rejects a lambda, the sources are attributed again with each async
   lambda body replaced by `return probe();` (`static <T> CompletableFuture<T> probe()`),
   one nesting level at a time, so that the target of a lambda inside another one is checked
@@ -588,5 +640,5 @@ for them, as in Java.
 | JA0001 | Syntax error |
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
-| JA1001–JA1018 | Async/await rules, sections 3–4c (JA1018: `async(cancellable)` on a method that returns a `Flow.Publisher`; JA1017: `yield return` outside the body of a method that returns a `Flow.Publisher`; JA1016: the source of `for (await ...)` is not a `Flow.Publisher`; JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>` or `CompletionStage<T>`; JA1014: a word other than `cancellable` in `async(...)`; JA1015: `async(cancellable)` on a lambda) |
+| JA1001–JA1019 | Async/await rules, sections 3–4d (JA1019: an async lambda with an expression body whose target returns a `Flow.Publisher`; JA1018: `async(cancellable)` on a method that returns a `Flow.Publisher`; JA1017: `yield return` outside the body of a method that returns a `Flow.Publisher`; JA1016: the source of `for (await ...)` is not a `Flow.Publisher`; JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>`, `CompletionStage<T>` or `Flow.Publisher<T>` (`Flow.Publisher<T>` only, for a lambda with a `yield return`); JA1014: a word other than `cancellable` in `async(...)`; JA1015: `async(cancellable)` on a lambda) |
 | JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired; JA9006 and JA9007 are not reported for any supported source) |

@@ -113,7 +113,7 @@ List<CompletableFuture<Integer>> sizes = urls.stream()
 
 - The lambda body runs on the caller's thread until its first incomplete `await`, then
   continues where the awaited stage completes (as for a method, see above).
-- A target that does not return a `CompletableFuture`, such as `forEach`'s `Consumer`, is
+- A target that does not return a `CompletableFuture`, a `CompletionStage` or a `Flow.Publisher` (see "Stream lambdas" below), such as `forEach`'s `Consumer`, is
   an error (JA1013): write `forEach(x -> { ... })` and keep the futures, or use a method
   that takes a `Function` returning a future. Nothing waits for the futures of a lambda
   that a library discards.
@@ -185,8 +185,35 @@ async Flow.Publisher<String> values(Iterable<String> keys) {
 - **Errors.** An exception of the body, also a failed `await`, ends the stream with `onError`. `request(0)`
   or a negative request ends it with `onError(IllegalArgumentException)`, as the Reactive Streams rules require.
 - **A subscriber that throws** from `onNext` is treated as having cancelled: the body stops, and nothing is signalled.
-- **Not supported:** `return e;` (use `yield return e;`), `async(cancellable)` (the subscription already has `cancel`),
-  and async lambdas that return a `Flow.Publisher`.
+- **Not supported:** `return e;` (use `yield return e;`) and `async(cancellable)` (the subscription already has `cancel`).
+
+### Stream lambdas
+
+[`StreamLambdas.jasync`](../examples/features/StreamLambdas.jasync)
+
+An async lambda whose target interface returns `Flow.Publisher<T>` is a stream, with the same behavior as the
+method above: cold, one run of the body for each subscriber, demand respected, a cancel stops it at its
+`yield return`. It fits where a library asks for a function that returns a publisher:
+
+```java
+Function<Flow.Publisher<Order>, Flow.Publisher<Invoice>> overdue = async orders -> {
+    for (await Order o : orders) {
+        if (o.isOverdue()) {
+            yield return await invoiceFor(o);
+        }
+    }
+};
+```
+
+- `javac` decides from the target type that the lambda is a stream. A target such as `Supplier<CompletableFuture<T>>`
+  with a `yield return` in the body is an error (JA1013), as is a `Flow.Publisher<?>`.
+- The body is a block: an expression body (`async () -> e`) is JA1019, `return e;` is JA1007. A lambda with no
+  `yield return` is an empty stream.
+- Every call of the lambda returns a new publisher. The generated code is a lambda that returns the same kind of
+  subscriber lambda as a stream method does; it needs no library.
+- The parameters of the lambda cannot be assigned inside the body (`javac`: "effectively final"). Copy one to a
+  local variable.
+- `async(cancellable)` is not accepted on a lambda that produces a stream.
 
 ## Callbacks written as classes
 
@@ -241,7 +268,8 @@ would continue at once, after the method's own future was cancelled throws `Canc
 - The awaited stage is not cancelled, because other callers may share it (option C below).
 - Code between two awaits is never interrupted. A loop that does not await is not stopped.
 - Cancelling after the future completed has no effect.
-- Async lambdas do not take the option; the only word allowed in the parentheses is `cancellable`.
+- Async lambdas do not take the option, and neither does a stream (a method or lambda that returns a `Flow.Publisher`: the
+  subscription's `cancel()` stops it); the only word allowed in the parentheses is `cancellable`.
 
 ### Investigation: cancellation tokens
 
