@@ -1303,8 +1303,14 @@ public final class JavacAttribution {
             long start = positions.getStartPosition(cu, variable);
             long typeEnd = variable.getType() == null ? -1 : positions.getEndPosition(cu, variable.getType());
             long end = positions.getEndPosition(cu, variable);
-            int i = (int) (typeEnd >= 0 && typeEnd >= start ? typeEnd : start);
             int limit = end > 0 ? (int) Math.min(end, derived.length()) : derived.length();
+            int found = findName(name, (int) (typeEnd >= 0 && typeEnd >= start ? typeEnd : start), limit);
+            // With brackets after the name (int x[]) the type ends after the name: search from the start.
+            return found >= 0 || start < 0 ? found : findName(name, (int) start, limit);
+        }
+
+        private int findName(String name, int from, int limit) {
+            int i = from;
             while (i >= 0 && i < limit) {
                 char c = derived.charAt(i);
                 if (derived.startsWith("//", i)) {
