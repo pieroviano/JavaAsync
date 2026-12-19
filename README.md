@@ -20,8 +20,7 @@ generated code for the [first example](examples/milestone1/Example.jasync) is in
 ## Status
 
 Version 0.1.0, the first release. See the
-[language specification](docs/language-spec.md), the [interop guide](docs/interop.md)
-and the [project plan](docs/plans/JavaAsync-Project-Plan.md).
+[language specification](docs/language-spec.md) and the [interop guide](docs/interop.md).
 
 | Works | Not yet |
 |---|---|
@@ -162,5 +161,5 @@ JavaAsync/
 ├── vscode/                  the Visual Studio Code extension (TypeScript, built with npm, not part of Maven)
 ├── examples/                sample .jasync sources, checked by the tests
 └── docs/                    language-spec.md (the language contract), interop.md (JDK APIs, threads,
-                             cancellation), plans/ (project plan)
+                             cancellation), vscode.md, build-integration.md, articles/
 ```
