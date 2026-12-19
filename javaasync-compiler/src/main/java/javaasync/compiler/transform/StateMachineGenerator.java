@@ -988,6 +988,13 @@ public final class StateMachineGenerator {
         if (entries.stream().noneMatch(e -> e.hasNull)) {
             gen("java.util.Objects.requireNonNull(" + sel + ");");
         }
+        // Null matches only case null: test it first, as a constant test on a boxed selector would unbox it.
+        for (Entry e : entries) {
+            if (e.hasNull) {
+                line("if (" + sel + " == null) { " + rawJump(e.target) + " }");
+                break;
+            }
+        }
         Entry fallback = null;
         for (Entry e : entries) {
             if (e.isDefault) {
@@ -1028,9 +1035,6 @@ public final class StateMachineGenerator {
 
     private String entryTest(String sel, String selectorType, Entry e, Map<Integer, String> bindings) {
         List<String> tests = new ArrayList<>();
-        if (e.hasNull) {
-            tests.add(sel + " == null");
-        }
         for (ExpressionContext c : e.constants) {
             if (selectorType.equals("java.lang.String")) {
                 tests.add("(" + render(c) + ").equals(" + sel + ")");
@@ -1068,7 +1072,9 @@ public final class StateMachineGenerator {
         int start;
         int stop;
         if (pattern instanceof JavaAsyncParser.SwitchLabelContext l) {
-            names.add(l.varName.getStart());
+            if (!"_".equals(l.varName.getText())) {
+                names.add(l.varName.getStart());
+            }
             start = l.typeType().getStart().getTokenIndex();
             stop = l.varName.getStop().getTokenIndex();
         } else {
@@ -1099,7 +1105,10 @@ public final class StateMachineGenerator {
 
     private static void collectBindingNames(JavaAsyncParser.PatternContext p, List<Token> names) {
         if (p.variableDeclarators() != null) {
-            names.add(p.variableDeclarators().variableDeclarator(0).variableDeclaratorId().identifier().getStart());
+            Token name = p.variableDeclarators().variableDeclarator(0).variableDeclaratorId().identifier().getStart();
+            if (!"_".equals(name.getText())) {
+                names.add(name);
+            }
         }
         if (p.componentPatternList() != null) {
             for (JavaAsyncParser.ComponentPatternContext c : p.componentPatternList().componentPattern()) {

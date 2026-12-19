@@ -318,6 +318,48 @@ class SwitchAssertEquivalenceTest {
                 }
                 return s;
                 """);
+        scenario("boxedSelectorCaseNullAfterConstants", """
+                String s = "";
+                Integer[] ints = {1, null, 2};
+                for (Integer x : ints) {
+                    switch (await v(x)) {
+                        case 1 -> s += "one" + await v("!");
+                        case null -> s += "null";
+                        default -> s += "d";
+                    }
+                    s += switch (x) {
+                        case 1 -> "one" + await v("!");
+                        case null, default -> "nd";
+                    };
+                }
+                Character[] chars = {'a', null};
+                for (Character c : chars) {
+                    switch (c) {
+                        case 'a' -> s += await v("A");
+                        case null -> s += "N";
+                        default -> s += "?";
+                    }
+                }
+                return s;
+                """);
+        scenario("unnamedPatternVariable", """
+                String s = "";
+                for (Object o : new Object[] {"a", 1}) {
+                    switch (o) {
+                        case String _ -> s += await v("S");
+                        default -> s += "D";
+                    }
+                    s += switch (o) { case String _ -> await v("s"); default -> "d"; };
+                    switch (o) {
+                        case String _:
+                            s += await v("C");
+                            break;
+                        default:
+                            s += "x";
+                    }
+                }
+                return s;
+                """);
         scenario("patternSwitchNullSelectorThrows", """
                 Object o = await v((Object) null);
                 try {
