@@ -294,7 +294,7 @@ public final class JavacAttribution {
     }
 
     static final String TARGET_MESSAGE = "the target type of an async lambda must be a functional interface whose"
-            + " method returns CompletableFuture<T>";
+            + " method returns CompletableFuture<T> or CompletionStage<T>";
 
     private static boolean insideLambda(AsyncMethod m, List<AsyncMethod> all) {
         for (AsyncMethod b = AsyncValidator.enclosingBody(m, all); b != null; b = AsyncValidator.enclosingBody(b, all)) {
@@ -357,7 +357,8 @@ public final class JavacAttribution {
         TypeMirror target = trees.getTypeMirror(path);
         TypeMirror returned = target instanceof DeclaredType d ? descriptorReturn(types, elements, d) : null;
         if (!(returned instanceof DeclaredType future) || !(future.asElement() instanceof TypeElement te)
-                || !te.getQualifiedName().contentEquals("java.util.concurrent.CompletableFuture")
+                || !(te.getQualifiedName().contentEquals("java.util.concurrent.CompletableFuture")
+                        || te.getQualifiedName().contentEquals("java.util.concurrent.CompletionStage"))
                 || future.getTypeArguments().size() != 1) {
             return new LambdaTarget(TARGET_MESSAGE + ", found '" + (returned != null ? returned : target)
                     + "' as the result", null);

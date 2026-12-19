@@ -1,7 +1,10 @@
 # Working with Java's asynchronous APIs
 
 JavaAsync adds no types of its own. An async method returns a `CompletableFuture`,
-and `await` accepts any `CompletionStage`. The JDK's combinators therefore work
+or is declared to return a `CompletionStage` (the generated method returns the same
+`CompletableFuture`), and `await` accepts any `CompletionStage`. Declare
+`async CompletionStage<T>` for an API that should not promise more than a stage to its
+callers; other future types, such as subclasses of `CompletableFuture`, are rejected (JA1004). The JDK's combinators therefore work
 unchanged. Each section below has a runnable example in
 [`examples/interop`](../examples/interop); the tests in `ExamplesTest` run them all.
 
@@ -114,8 +117,8 @@ List<CompletableFuture<Integer>> sizes = urls.stream()
   an error (JA1013): write `forEach(x -> { ... })` and keep the futures, or use a method
   that takes a `Function` returning a future. Nothing waits for the futures of a lambda
   that a library discards.
-- A target whose method returns `CompletionStage<U>`, such as the function of `thenCompose`, is not
-  accepted yet (JA1013); use `await` in an async method instead.
+- A target whose method returns `CompletionStage<U>`, such as the function of `thenCompose`, is
+  accepted: `stage.thenCompose(async x -> await f(x) + 1)`. The lambda still creates a `CompletableFuture`.
 - `await ... on executor` works inside an async lambda too.
 
 ## Cancellation

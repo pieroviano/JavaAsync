@@ -59,15 +59,20 @@ public async CompletableFuture<String> getDataAsync() {
 | `async` only on method declarations (not types, fields, constructors, local classes) | JA1001 |
 | `async` at most once | JA1002 |
 | The method has a body (not `abstract`, `native`, or an interface method without `default`/`static` body) | JA1003 |
-| The return type is `CompletableFuture<T>` (simple or `java.util.concurrent.` qualified name) with a non-wildcard `T`; arrays, raw types, `void` and other types are rejected | JA1004 |
+| The return type is `CompletableFuture<T>` or `CompletionStage<T>` (simple or `java.util.concurrent.` qualified name) with a non-wildcard `T`; arrays, raw types, `void` and other types, including subclasses of `CompletableFuture` and other future types, are rejected | JA1004 |
 | No `throws` clause: exceptions are reported through the returned future (section 6) | JA1005 |
 | Not `synchronized`: the lock would be released at the first `await` | JA1006 |
 | With `T` = `Void`, `return;` only; reaching the end completes the future with `null` | JA1007 |
 | With any other `T`, every `return` has a value | JA1008 |
 | Identifiers starting with `$` are not used in the parameters or body (they are reserved for the generated state machine) | JA1011 |
 
+With a `CompletionStage<T>` return type the generated method keeps that declared type and
+returns its `CompletableFuture<T>`, which is a `CompletionStage<T>`; callers, including
+plain Java, see a `CompletionStage<T>` and nothing else changes. Other types are rejected
+because the generator would have to construct them and their completion contract is unknown.
+
 These checks are by name. Type attribution (section 10) then confirms that the
-return type is `java.util.concurrent.CompletableFuture`, that each returned value
+return type is `java.util.concurrent.CompletableFuture` or `java.util.concurrent.CompletionStage`, that each returned value
 is assignable to `T`, and that a body with a non-`Void` `T` cannot complete
 normally without returning; violations are reported as JA0002.
 
@@ -104,100 +109,16 @@ Supplier<CompletableFuture<Void>> job = async () -> {
 ```
 
 - **Target type.** The lambda's target must be a functional interface whose method
-  returns `CompletableFuture<T>` with a non-wildcard `T`: `Supplier<CompletableFuture<T>>`,
-  `Function<A, CompletableFuture<T>>`, a user interface. `javac` infers `T`, also
+  returns `CompletableFuture<T>` or `CompletionStage<T>` with a non-wildcard `T`:
+  `Supplier<CompletableFuture<T>>`, `Function<A, CompletionStage<T>>` (also the function
+  of `thenCompose`), a user interface. `javac` infers `T`, also
   where the target is a generic method's parameter (`<R> run(Supplier<CompletableFuture<R>>)`).
   Any other target is JA1013, for example a `Consumer` (`list.forEach(async x -> ...)`)
   or `Supplier<String>`.
 - **Body.** As for a method: `return v;` completes the future with `v`; the body is
   checked as if it threw `Throwable`; `await` is not allowed in a `synchronized`
   block (JA1010) or in an ordinary lambda inside it (JA1009); identifiers that start
-  with `# JavaAsync language specification (draft, v0.3)
-
-This is the contract for the first release. "Enforced" marks rules the
-compiler checks today. Section 11 describes the generated state machine and lists
-the temporary restrictions of the current implementation (plan phases 4–6).
-
-## 1. Source files
-
-- JavaAsync sources use the extension `.jasync`, so that `javac` and IDEs never
-  mistake them for Java.
-- Each `.jasync` file produces one `.java` file at
-  `<output>/<package path>/<file name>.java`.
-- Apart from the additions below, the input is Java 17 syntax, as covered by the
-  pinned grammar (`javaasync-grammar/UPSTREAM.md`).
-
-## 2. Syntax
-
-```java
-public async CompletableFuture<String> getDataAsync() {
-    String data = await downloadAsync();
-    return await processAsync(data);
-}
-```
-
-- `async` is a method modifier. It may appear in any order among the other
-  modifiers, on class, enum, record and interface methods (generic or not).
-- `await e` is a unary prefix operator with the precedence of the other unary
-  operators: `await a.b()` is `await (a.b())`, and `await f() + 1` is
-  `(await f()) + 1`.
-- `async` before a lambda makes it an async lambda: `async x -> ...`,
-  `async (x, y) -> ...`, `async (String s) -> { ... }`, `async () -> await f()`
-  (section 4a). `async(a)` is a call of a method named `async`: `async (...)` is a
-  lambda only when `->` follows.
-- `await e on x` resumes the method on the executor `x` (section 5). `on` binds
-  like the operand of `await`: `await f() on pool + 1` is
-  `(await f() on pool) + 1`, and `await a.b() on c.d()` takes the operands
-  `a.b()` and `c.d()`.
-- These are **contextual keywords**. Existing code that uses them as names keeps
-  working:
-  - `async` is a modifier only in a modifier position; elsewhere it is an identifier.
-  - `await` is the operator only inside the body of an `async` method or of an
-    async lambda, including the ordinary lambdas inside them. The nearest enclosing
-    async method or async lambda counts. Everywhere else, including the method's parameters and
-    any class declared inside the body, it is an identifier. Inside an async
-    body, `await(x)` is the operator applied to `(x)`; to call a method named
-    `await` there, qualify it: `this.await(x)`.
-  - `on` is a keyword only between the operand of an `await` and its executor.
-    Everywhere else it is an identifier, so variables, fields and methods named
-    `on` keep working. Using `on` after an expression that is not an `await`
-    operand is JA1012. A prefix operator before the await does not take the
-    clause: `-await f() on x` is JA1012 (`on` would apply to `-await f()`);
-    write `-(await f() on x)`. A cast works: `(T) await f() on x`.
-- Types named `async` or `await` are not supported.
-
-## 3. Async methods (enforced)
-
-| Rule | Code |
-|---|---|
-| `async` only on method declarations (not types, fields, constructors, local classes) | JA1001 |
-| `async` at most once | JA1002 |
-| The method has a body (not `abstract`, `native`, or an interface method without `default`/`static` body) | JA1003 |
-| The return type is `CompletableFuture<T>` (simple or `java.util.concurrent.` qualified name) with a non-wildcard `T`; arrays, raw types, `void` and other types are rejected | JA1004 |
-| No `throws` clause: exceptions are reported through the returned future (section 6) | JA1005 |
-| Not `synchronized`: the lock would be released at the first `await` | JA1006 |
-| With `T` = `Void`, `return;` only; reaching the end completes the future with `null` | JA1007 |
-| With any other `T`, every `return` has a value | JA1008 |
-| Identifiers starting with `$` are not used in the parameters or body (they are reserved for the generated state machine) | JA1011 |
-
-These checks are by name. Type attribution (section 10) then confirms that the
-return type is `java.util.concurrent.CompletableFuture`, that each returned value
-is assignable to `T`, and that a body with a non-`Void` `T` cannot complete
-normally without returning; violations are reported as JA0002.
-
-## 4. Await expressions
-
-- The operand must have a static type that is a subtype of
-  `java.util.concurrent.CompletionStage<? extends T>`. This includes
-  `CompletableFuture<T>` and any library type that implements `CompletionStage`.
-  The expression has type `T` (enforced, JA0002).
-- In `await e on x`, `x` must be assignable to `java.util.concurrent.Executor`
-  (enforced by `javac`, JA0002). `e` is evaluated, then `x`, left to right.
-- Not allowed (enforced):
-  - inside an ordinary lambda, even within an async method or async lambda
-    (JA1009); make the lambda async;
-  - inside a `synchronized` block (JA1010).
- are reserved (JA1011). An expression body `async () -> e` means
+  with `$` are reserved (JA1011). An expression body `async () -> e` means
   `async () -> { return e; }`.
 - **Void.** With `T` = `Void` the body may `return;` or reach its end, and
   completes the future with `null`. A body that returns no value and does not end
@@ -288,8 +209,8 @@ options that were considered for later versions.
 
 ## 9. Not in the first release
 
-Asynchronous streams, `CompletionStage<T>` or other types as the
-declared return type, cancellation tokens, and a virtual-thread backend.
+Asynchronous streams, other types than `CompletableFuture<T>` and
+`CompletionStage<T>` as the declared return type, cancellation tokens, and a virtual-thread backend.
 Continuations that switch executors are written with `await e on x`
 (section 5).
 
@@ -323,7 +244,7 @@ system. It builds a *desugared view* of all input files in which:
   with the enclosing body intact; an error left inside a lambda, but not in its parameter
   list, is about its target type and is reported as JA1013
   instead of the errors that follow from it in the body. A target that `javac` accepts but
-  that does not return `CompletableFuture<T>` (`Supplier<Object>`) is reported as JA1013 by
+  that does not return `CompletableFuture<T>` or `CompletionStage<T>` (`Supplier<Object>`) is reported as JA1013 by
   the editor analysis too. The result type `T` is taken
   from the target type that `javac` attributed to the lambda.
 
@@ -419,5 +340,5 @@ for them, as in Java.
 | JA0001 | Syntax error |
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
-| JA1001–JA1013 | Async/await rules, sections 3–4a (JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>`) |
+| JA1001–JA1013 | Async/await rules, sections 3–4a (JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>` or `CompletionStage<T>`) |
 | JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired) |

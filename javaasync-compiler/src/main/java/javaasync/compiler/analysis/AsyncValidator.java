@@ -32,7 +32,8 @@ import org.antlr.v4.runtime.tree.TerminalNode;
 public final class AsyncValidator extends JavaAsyncParserBaseListener {
 
     private static final Set<String> FUTURE_NAMES =
-            Set.of("CompletableFuture", "java.util.concurrent.CompletableFuture");
+            Set.of("CompletableFuture", "java.util.concurrent.CompletableFuture",
+                    "CompletionStage", "java.util.concurrent.CompletionStage");
     private static final Set<String> VOID_NAMES = Set.of("Void", "java.lang.Void");
 
     /** The result of validation: the async methods found, and any diagnostics. */
@@ -199,7 +200,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         if (result == null) {
             error(DiagnosticCode.ASYNC_INVALID_RETURN_TYPE, method.returnType().getStart(),
                     "async method '" + method.name().getText()
-                            + "' must return CompletableFuture<T> with a non-wildcard type argument, found '"
+                            + "' must return CompletableFuture<T> or CompletionStage<T> with a non-wildcard type argument, found '"
                             + sourceText(method.returnType()) + "'");
             return;
         }
@@ -371,7 +372,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         return null;
     }
 
-    /** The {@code T} of a {@code CompletableFuture<T>} return type, or null if the type is anything else. */
+    /** The {@code T} of a {@code CompletableFuture<T>} or {@code CompletionStage<T>} return type, or null if the type is anything else. */
     private static JavaAsyncParser.TypeTypeContext futureResultType(TypeTypeOrVoidContext returnType) {
         JavaAsyncParser.TypeTypeContext type = returnType.typeType();
         if (type == null || type.classOrInterfaceType() == null || !type.LBRACK().isEmpty()) {

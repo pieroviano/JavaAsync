@@ -115,7 +115,8 @@ final class QuickFixes {
         }
         String found = m.group(2);
         if (!text.startsWith(found, start) || found.startsWith("CompletableFuture")
-                || found.startsWith("java.util.concurrent.CompletableFuture")) {
+                || found.startsWith("java.util.concurrent.CompletableFuture")
+                || found.startsWith("CompletionStage") || found.startsWith("java.util.concurrent.CompletionStage")) {
             return;
         }
         String wrapped = wrap(found);
@@ -164,7 +165,8 @@ final class QuickFixes {
         List<TextEdit> edits = new ArrayList<>();
         // Next to the other modifiers, unless type parameters come between them and the return type.
         boolean typeParameters = text.substring(info.declaration().start(), rt.start()).stripTrailing().endsWith(">");
-        boolean future = current.startsWith("CompletableFuture<") || current.startsWith("java.util.concurrent.CompletableFuture<");
+        boolean future = current.startsWith("CompletableFuture<") || current.startsWith("java.util.concurrent.CompletableFuture<")
+                || current.startsWith("CompletionStage<") || current.startsWith("java.util.concurrent.CompletionStage<");
         if (typeParameters) {
             edits.add(edit(info.modifiersStart(), info.modifiersStart(), "async "));
         }

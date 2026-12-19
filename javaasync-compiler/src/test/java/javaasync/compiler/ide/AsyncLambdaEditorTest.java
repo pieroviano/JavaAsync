@@ -175,6 +175,19 @@ class AsyncLambdaEditorTest {
         assertEquals(List.of("JA1013"), codes);
     }
 
+    @Test
+    void aCompletionStageTargetAndMethodAreAcceptedInTheEditor() {
+        open("""
+                        java.util.function.Function<String, java.util.concurrent.CompletionStage<String>> f =
+                                async x -> await load(x) + "b";
+                        java.util.function.Supplier<java.util.concurrent.CompletionStage<Object>> o = async () -> 1;
+                """);
+        assertEquals(List.of(), workspace.analyze(URI).problems().stream().map(p -> p.diagnostic().code().id()).toList());
+        Generated g = workspace.generate(URI);
+        assertEquals(List.of(), g.diagnostics());
+        assertTrue(g.javaSource().orElseThrow().contains("state machine for an async lambda"));
+    }
+
     /** The identifiers of the codes that the tests compare with. */
     private static final class DiagnosticCodeIds {
         static final String JAVA = "JA0002";

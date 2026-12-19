@@ -157,12 +157,48 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void aTargetThatReturnsACompletionStageIsNotSupportedYet() {
-        assertEquals(List.of("JA1013 2 async"), codes("""
+    void aTargetThatReturnsACompletionStageIsSupported() {
+        assertEquals(List.of(), codes("""
                 void m() {
                     f().thenCompose(async s -> g(s, s));
+                    java.util.function.Supplier<java.util.concurrent.CompletionStage<String>> s = async () -> "x";
                 }
-                """).stream().map(c -> c.replaceFirst("^(JA1013 \\d+ async).*", "$1")).toList());
+                """));
+    }
+
+    @Test
+    void onlyCompletableFutureAndCompletionStageAreAcceptedAsTheDeclaredType() {
+        assertEquals(List.of(), codes("""
+                async java.util.concurrent.CompletionStage<String> a() { return "a"; }
+                async java.util.concurrent.CompletionStage<Void> nothing() { await f(); }
+                """));
+        assertEquals(List.of("JA1004 1 java", "JA1004 2 java", "JA1004 3 java", "JA1004 4 java",
+                "JA1004 5 java"), codes("""
+                async java.util.concurrent.CompletionStage raw() { return null; }
+                async java.util.concurrent.CompletionStage<?> wildcard() { return null; }
+                async java.util.concurrent.CompletionStage<String>[] array() { return null; }
+                async java.util.concurrent.Future<String> future() { return null; }
+                async java.util.concurrent.CompletableFuture<String>[] array2() { return null; }
+                """));
+        assertEquals(List.of("JA1004 2 async", "JA1004 3 async"), codes("""
+                static class Mine<T> extends CompletableFuture<T> { }
+                async Mine<String> mine() { return null; }
+                async java.util.concurrent.ForkJoinTask<String> task() { return null; }
+                """).stream().map(c -> c.replaceFirst("^(JA1004 )(\\d+) .*", "$1$2 async")).toList());
+    }
+
+    @Test
+    void aLambdaTargetThatReturnsAUserFutureTypeIsReported() {
+        assertEquals(List.of("JA1013 2 async"), codes("""
+                void m() {
+                    java.util.function.Supplier<java.util.concurrent.Future<String>> s = async () -> "x";
+                }
+                """));
+        assertEquals(List.of("JA1013 2 async"), codes("""
+                void m() {
+                    java.util.function.Supplier<java.util.concurrent.CompletionStage<?>> s = async () -> "x";
+                }
+                """));
     }
 
     @Test
