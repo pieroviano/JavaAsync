@@ -836,10 +836,22 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void cancellableOnALambdaIsReported() {
-        assertEquals(List.of("JA1015 2 "), codes("""
+    void cancellableLambdasAreAccepted() {
+        assertEquals(List.of(), codes("""
                 void m() {
-                    var l = async(cancellable) x -> await f();
+                    var a = (java.util.function.Function<String, CompletableFuture<String>>) async(cancellable) x -> await f();
+                    java.util.function.Supplier<CompletableFuture<String>> b = async ( cancellable ) () -> await f();
+                    java.util.function.BiFunction<String, String, CompletableFuture<String>> c = async(cancellable) (x, y) -> await f();
+                    java.util.function.Function<String, CompletableFuture<String>> d = async(cancellable) (String x) -> await f();
+                }
+                """));
+    }
+
+    @Test
+    void anUnknownOptionOnALambdaIsReported() {
+        assertEquals(List.of("JA1014 2 fast"), codes("""
+                void m() {
+                    java.util.function.Function<String, CompletableFuture<String>> l = async(fast) x -> await f();
                 }
                 """));
     }
@@ -1148,8 +1160,8 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void cancellableOnAStreamLambdaStaysReportedAsOnALambda() {
-        assertEquals(List.of("JA1015"), compile("""
+    void cancellableOnAStreamLambdaIsReported() {
+        assertEquals(List.of("JA1018"), compile("""
                 void m() {
                     java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> s = async(cancellable) () -> {
                         yield return "x";

@@ -419,6 +419,51 @@ class ExamplesTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void cancellableLambdas() throws Exception {
+        java.util.Map<String, CompletableFuture<String>> futures = new java.util.concurrent.ConcurrentHashMap<>();
+        java.util.function.Function<String, CompletableFuture<String>> fetch =
+                k -> futures.computeIfAbsent(k, x -> new CompletableFuture<>());
+        List<String> log = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        Object lambdas = create("examples.features.CancellableLambdas", fetch, log);
+
+        // Without a cancel it fetches every key.
+        java.util.function.Function<List<String>, CompletableFuture<Integer>> fetchAll =
+                (java.util.function.Function<List<String>, CompletableFuture<Integer>>) invoke(lambdas, "fetchAll");
+        futures.put("a", CompletableFuture.completedFuture("xx"));
+        futures.put("b", CompletableFuture.completedFuture("yyy"));
+        assertEquals(5, fetchAll.apply(List.of("a", "b")).get(10, TimeUnit.SECONDS));
+        assertEquals(List.of("fetched 5 characters"), log);
+
+        // A cancel stops it at the await that follows; finally runs, and the awaited stage is left alone.
+        log.clear();
+        CompletableFuture<String> gate = new CompletableFuture<>();
+        futures.put("c", gate);
+        CompletableFuture<Integer> stopped = fetchAll.apply(List.of("a", "c", "b"));
+        assertFalse(stopped.isDone());
+        assertTrue(stopped.cancel(true));
+        gate.complete("zzzz");
+        assertEquals(List.of("fetched 2 characters"), log);
+        assertFalse(gate.isCancelled());
+
+        java.util.function.BiFunction<String, String, CompletableFuture<String>> joined =
+                (java.util.function.BiFunction<String, String, CompletableFuture<String>>) invoke(lambdas, "joined");
+        assertEquals("xxyyy", joined.apply("a", "b").get(10, TimeUnit.SECONDS));
+
+        // Two calls of one lambda: the loser of the race stops at its next await.
+        log.clear();
+        futures.clear();
+        CompletableFuture<?> race = start(lambdas, "firstOf", "p", "q");
+        futures.get("p").complete("p1");
+        futures.get("p1").complete("P");
+        assertEquals("P", race.get(10, TimeUnit.SECONDS));
+        assertEquals(List.of("ended p"), log);
+        futures.get("q").complete("q1");
+        assertEquals(List.of("ended p", "ended q"), log);
+        assertFalse(futures.containsKey("q1"), "the cancelled call did not go on to fetch");
+    }
+
+    @Test
     void awaitInSwitches() throws Exception {
         Object s = create("examples.features.Switches");
         Class<?> status = loader().loadClass("examples.features.Switches$Status");

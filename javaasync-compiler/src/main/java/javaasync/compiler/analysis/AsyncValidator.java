@@ -123,13 +123,19 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             return;
         }
         Token async = ctx.ASYNC().getSymbol();
+        boolean cancellable = false;
         if (ctx.asyncOption() != null) {
-            error(DiagnosticCode.CANCELLABLE_ON_LAMBDA, ctx.asyncOption().getStart(),
-                    "an async lambda cannot be declared 'async(cancellable)'; only async methods can");
+            if (ctx.asyncOption().identifier().getText().equals("cancellable")) {
+                cancellable = true;
+            } else {
+                error(DiagnosticCode.ASYNC_UNKNOWN_OPTION, ctx.asyncOption().identifier().getStart(),
+                        "'" + ctx.asyncOption().identifier().getText() + "' is not an option of 'async'; the only one"
+                                + " is 'cancellable', as in 'async(cancellable)'");
+            }
         }
         checkReservedIdentifiers(ctx.lambdaParameters().getStart(), ctx.lambdaBody().getStop());
         Draft draft = new Draft(ctx, List.of(async), async, ctx.lambdaParameters(), ctx.lambdaBody(), null, false,
-                new ArrayList<>(), new ArrayList<>(), false, new ArrayList<>(), false, new ArrayList<>());
+                new ArrayList<>(), new ArrayList<>(), cancellable, new ArrayList<>(), false, new ArrayList<>());
         methods.add(draft);
         methodsByBody.put(ctx.lambdaBody(), draft);
     }

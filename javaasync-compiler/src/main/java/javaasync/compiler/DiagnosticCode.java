@@ -22,7 +22,7 @@ public enum DiagnosticCode {
     ON_WITHOUT_AWAIT("JA1012"),
     ASYNC_LAMBDA_TARGET("JA1013"),
     ASYNC_UNKNOWN_OPTION("JA1014"),
-    CANCELLABLE_ON_LAMBDA("JA1015"),
+    // JA1015 (async(cancellable) on a lambda) is retired: the form is supported.
     FOR_AWAIT_SOURCE("JA1016"),
     YIELD_RETURN_OUTSIDE_STREAM("JA1017"),
     CANCELLABLE_ON_STREAM("JA1018"),

@@ -389,6 +389,9 @@ public final class JavacAttribution {
     static final String STREAM_EXPRESSION_MESSAGE = "an async lambda whose target returns a Flow.Publisher needs a block body:"
             + " a stream cannot return a value, so an expression body has no meaning; emit items with 'yield return e;'";
 
+    static final String STREAM_CANCELLABLE_MESSAGE = "an async lambda whose target returns a Flow.Publisher cannot be"
+            + " declared 'async(cancellable)': the subscription's cancel() already stops it";
+
     static final String STREAM_RETURN_MESSAGE = "cannot return a value from an async lambda whose target returns a"
             + " Flow.Publisher: emit an item with 'yield return e;', end the stream with 'return;'";
 
@@ -754,6 +757,9 @@ public final class JavacAttribution {
                     && lambda.returns().stream().anyMatch(r -> !r.expression().isEmpty())) {
                 problem = STREAM_RETURN_MESSAGE;
                 code = DiagnosticCode.RETURN_VALUE_IN_VOID_ASYNC;
+            } else if (problem == null && target.stream() && lambda.cancellable()) {
+                problem = STREAM_CANCELLABLE_MESSAGE;
+                code = DiagnosticCode.CANCELLABLE_ON_STREAM;
             }
             if (problem != null) {
                 targetErrors.add(Diagnostic.error(code, unit.parsed().source().name(),

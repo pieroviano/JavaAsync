@@ -293,6 +293,11 @@ public final class EditorSession {
                         } else if (target.problem() == null && target.stream() && !m.stream()) {
                             streamValueProblems(v, m, found);
                         }
+                        if (m.cancellable() && target.problem() == null && target.stream()) {
+                            found.add(new Problem(Diagnostic.error(DiagnosticCode.CANCELLABLE_ON_STREAM, file,
+                                    at.getLine(), at.getCharPositionInLine() + 1,
+                                    JavacAttribution.STREAM_CANCELLABLE_MESSAGE), atName));
+                        }
                     }
                 }
                 return super.visitLambdaExpression(lambda, unused);

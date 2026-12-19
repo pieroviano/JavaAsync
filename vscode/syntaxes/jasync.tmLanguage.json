@@ -10,6 +10,7 @@
       "patterns": [
         { "include": "#async-lambda" },
         { "include": "#async-modifier" },
+        { "include": "#async-cancellable-lambda" },
         { "include": "#async-cancellable" },
         { "include": "#await-on-clause" },
         { "include": "#await-operator" }
@@ -26,6 +27,14 @@
       "comment": "async before a method's other modifiers, type or type parameters; not a name used in an expression",
       "match": "(?<![\\w$.])async(?![\\w$])(?=\\s+[A-Za-z_$<@]|\\s*$)",
       "name": "storage.modifier.async.jasync"
+    },
+    "async-cancellable-lambda": {
+      "comment": "async(cancellable) before the parameters of a lambda; async (cancellable) -> ... is a lambda with a parameter",
+      "match": "(?<![\\w$.])(async)\\s*(\\()\\s*(cancellable)\\s*(\\))(?=\\s*(?:\\([^()]*\\)|[A-Za-z_$][\\w$]*)\\s*->)",
+      "captures": {
+        "1": { "name": "storage.modifier.async.jasync" },
+        "3": { "name": "storage.modifier.async.jasync" }
+      }
     },
     "async-cancellable": {
       "comment": "async(cancellable) before a method's other modifiers, type or type parameters",

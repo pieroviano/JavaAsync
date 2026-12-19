@@ -1,0 +1,66 @@
+package examples.features;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+
+/**
+ * {@code async(cancellable)} before the parameters of a lambda works as it does on a method: the lambda stops at the
+ * first {@code await} that follows the cancellation of the future that this call of it returned, and {@code finally}
+ * still runs. Every call has its own future, so cancelling one call does not touch another. The awaited stage is not
+ * cancelled, and code between awaits is never interrupted.
+ *
+ * <p>{@code async (cancellable) -> ...} is a different thing: a lambda with one parameter named {@code cancellable}.
+ */
+public class CancellableLambdas {
+
+    private final Function<String, CompletableFuture<String>> fetch;
+    private final List<String> log;
+
+    public CancellableLambdas(Function<String, CompletableFuture<String>> fetch, List<String> log) {
+        this.fetch = fetch;
+        this.log = log;
+    }
+
+    /** Fetches the keys one after the other; cancelling the result stops it before the next fetch. */
+    public Function<List<String>, CompletableFuture<Integer>> fetchAll() {
+        return async(cancellable) keys -> {
+            int total = 0;
+            try {
+                for (String key : keys) {
+                    total += (await fetch.apply(key)).length();
+                }
+                return total;
+            } finally {
+                log.add("fetched " + total + " characters");
+            }
+        };
+    }
+
+    /** The form with several parameters, and with typed ones. */
+    public BiFunction<String, String, CompletableFuture<String>> joined() {
+        return async(cancellable) (String first, String second) -> await fetch.apply(first) + await fetch.apply(second);
+    }
+
+    /**
+     * Starts the same lambda for two keys, takes the first result and cancels the other call. The loser stops at its
+     * next await; the winner is not affected.
+     */
+    public async CompletableFuture<String> firstOf(String a, String b) {
+        Function<String, CompletableFuture<String>> work = async(cancellable) key -> {
+            try {
+                String first = await fetch.apply(key);
+                return await fetch.apply(first);
+            } finally {
+                log.add("ended " + key);
+            }
+        };
+        CompletableFuture<String> one = work.apply(a);
+        CompletableFuture<String> two = work.apply(b);
+        String winner = (String) await CompletableFuture.anyOf(one, two);
+        one.cancel(true);
+        two.cancel(true);
+        return winner;
+    }
+}

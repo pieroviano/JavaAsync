@@ -262,4 +262,25 @@ class JavaAsyncParserTest {
 
         assertEquals(2, p.find(JavaAsyncParser.YieldReturnContext.class).size());
     }
+
+    @Test
+    void asyncCancellableBeforeTheParametersOfALambdaIsTheOption() {
+        for (String lambda : List.of("async(cancellable) x -> x", "async(cancellable) (a, b) -> a",
+                "async(cancellable) () -> 1", "async(cancellable) (String s) -> s", "async ( cancellable ) x -> x")) {
+            Parsing p = Parsing.parseClean(inClass("Object f() { return " + lambda + "; }"));
+            var lambdas = p.find(JavaAsyncParser.LambdaExpressionContext.class);
+            assertEquals(1, lambdas.size(), lambda);
+            assertTrue(lambdas.get(0).ASYNC() != null, lambda);
+            assertEquals("cancellable", lambdas.get(0).asyncOption().identifier().getText(), lambda);
+        }
+    }
+
+    @Test
+    void asyncInParenthesesThenArrowIsALambdaWithAParameter() {
+        Parsing p = Parsing.parseClean(inClass("Object f() { return async (cancellable) -> cancellable; }"));
+        var lambda = p.find(JavaAsyncParser.LambdaExpressionContext.class).get(0);
+        assertTrue(lambda.ASYNC() != null);
+        assertEquals(null, lambda.asyncOption());
+        assertEquals("(cancellable)", lambda.lambdaParameters().getText());
+    }
 }

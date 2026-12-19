@@ -61,6 +61,17 @@ describe('TextMate grammar', function () {
     assert.ok(scopesOf(lines, 'cancellable')?.includes('storage.modifier.async.jasync'), JSON.stringify(lines[1]));
   });
 
+  it('scopes async(cancellable) before the parameters of a lambda, and not a parameter named cancellable', () => {
+    const lines = tokenize('class A {\n  void f() {\n    var a = async(cancellable) x -> x;\n    var b = async(cancellable) (x, y) -> x;\n    var c = async ( cancellable ) () -> 1;\n    var d = async(cancellable) (String s) -> s;\n    var e = async (cancellable) -> cancellable;\n  }\n}');
+    const keyword = (t: Token) => t.scopes.includes('storage.modifier.async.jasync');
+    for (const i of [2, 3, 4, 5]) {
+      assert.ok(lines[i].some((t) => t.text === 'async' && keyword(t)), JSON.stringify(lines[i]));
+      assert.ok(lines[i].some((t) => t.text === 'cancellable' && keyword(t)), JSON.stringify(lines[i]));
+    }
+    assert.ok(lines[6].some((t) => t.text === 'async' && keyword(t)), JSON.stringify(lines[6]));
+    assert.ok(lines[6].every((t) => t.text !== 'cancellable' || !keyword(t)), JSON.stringify(lines[6]));
+  });
+
   it('scopes async before a lambda, and not a call of a method named async', () => {
     const lines = tokenize('class A {\n  void f() {\n    var a = async () -> 1;\n    var b = async x -> x;\n    var c = async (x, y) -> { return x; };\n    int d = async(1);\n    int e = async (1);\n  }\n}');
     const keyword = (t: Token) => t.scopes.includes('storage.modifier.async.jasync');
