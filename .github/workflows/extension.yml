@@ -50,6 +50,8 @@ jobs:
       - name: Integration tests (Linux needs a display)
         if: runner.os == 'Linux'
         working-directory: vscode
+        env:
+          JAVAASYNC_WATCHER_LOG: '1'
         run: xvfb-run -a npm run test:integration
       - name: Integration tests
         if: runner.os != 'Linux'

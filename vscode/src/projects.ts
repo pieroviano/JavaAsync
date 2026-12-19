@@ -2,7 +2,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { LanguageClient } from 'vscode-languageclient/node';
-import { GeneratedFolderWatcher } from './generatedWatch';
 import { gradleGeneratedRoots, groupByProject, isGradle, isManaged } from './projectLayout';
 import { Methods, ProjectConfig } from './protocol';
 
@@ -24,14 +23,11 @@ export class ProjectSync implements vscode.Disposable {
   private readonly subscriptions: vscode.Disposable[] = [];
   private timer: NodeJS.Timeout | undefined;
   private current: LanguageClient | undefined;
-  private readonly generatedFolders: GeneratedFolderWatcher;
 
   constructor(
     private readonly state: vscode.Memento,
     private readonly output: vscode.OutputChannel,
-  ) {
-    this.generatedFolders = new GeneratedFolderWatcher(output);
-  }
+  ) {}
 
   /** Call when a server has started. */
   attach(client: LanguageClient): void {
@@ -84,14 +80,6 @@ export class ProjectSync implements vscode.Disposable {
     }
     const files = (await vscode.workspace.findFiles('**/*.jasync', EXCLUDE, 500)).map((u) => u.fsPath);
     const groups = groupByProject(files, folders.map((f) => f.uri.fsPath));
-    this.generatedFolders.setRoots(
-      [...groups.keys()].flatMap((dir) => {
-        const gradle = isGradle(dir) ? gradleGeneratedRoots(dir) : undefined;
-        return gradle
-          ? [gradle.generatedRoot, gradle.testGeneratedRoot]
-          : [path.join(dir, 'target', 'generated-sources', 'javaasync'), path.join(dir, 'target', 'generated-test-sources', 'javaasync')];
-      }),
-    );
     const api = await this.javaApi();
     // Without the class path the server still reports syntax errors, so do not wait for the Java server forever.
     const ready = api ? await Promise.race([api.serverReady().then(() => true), delay(120000, false)]) : false;
@@ -192,7 +180,6 @@ export class ProjectSync implements vscode.Disposable {
       clearTimeout(this.timer);
     }
     this.subscriptions.forEach((s) => s.dispose());
-    this.generatedFolders.dispose();
   }
 }
 

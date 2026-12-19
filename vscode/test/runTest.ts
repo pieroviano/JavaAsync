@@ -60,9 +60,15 @@ async function main(): Promise<void> {
       extensionDevelopmentPath: root,
       extensionTestsPath: path.join(__dirname, 'suite', 'index'),
       extensionTestsEnv: { JAVAASYNC_TEST_WORKSPACE: workspace },
-      launchArgs: [workspace, '--extensions-dir', extensionsDir, '--user-data-dir', userData, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes'],
+      launchArgs: [
+        workspace, '--extensions-dir', extensionsDir, '--user-data-dir', userData, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes',
+        ...(process.env.JAVAASYNC_WATCHER_LOG ? ['--log', 'trace'] : []),
+      ],
     });
   } finally {
+    if (process.env.JAVAASYNC_WATCHER_LOG) {
+      printWatcherLog(path.join(userData, 'logs'));
+    }
     if (!process.env.JAVAASYNC_KEEP_TEST_DIR) {
       try {
         fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 1000 });
@@ -72,6 +78,29 @@ async function main(): Promise<void> {
       }
     } else {
       console.log('Kept ' + work);
+    }
+  }
+}
+
+/** Prints what VS Code's file watcher logged (with --log trace), to tell why file events were or were not reported. */
+function printWatcherLog(dir: string): void {
+  const files: string[] = [];
+  const visit = (d: string) => {
+    for (const e of fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }) : []) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) {
+        visit(p);
+      } else if (e.name === 'fileWatcher.log') {
+        files.push(p);
+      }
+    }
+  };
+  visit(dir);
+  for (const file of files) {
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter((l) => /start watching|ignoring|error|fail|limit|generated/i.test(l));
+    if (lines.length > 0) {
+      console.log(`--- ${path.relative(dir, file)} (${lines.length} lines about watch requests, errors and generated files; last 150) ---`);
+      console.log(lines.slice(-150).join('\n'));
     }
   }
 }
