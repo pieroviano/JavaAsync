@@ -126,6 +126,40 @@ class SourceMapTest {
     }
 
     @Test
+    void asyncLambdaBodiesMapToTheirLines() {
+        CompilationResult r = compile("Example.jasync", """
+                import java.util.concurrent.CompletableFuture;
+                import java.util.function.Supplier;
+                class Example {
+                    CompletableFuture<String> f() { return CompletableFuture.completedFuture("x"); }
+                    Supplier<CompletableFuture<String>> top() {
+                        return async () -> {
+                            String a = await f();
+                            String b = await f();
+                            return a + b + "!";
+                        };
+                    }
+                    async CompletableFuture<String> m() {
+                        Supplier<CompletableFuture<String>> inner = async () -> {
+                            String c = await f();
+                            return c + "?";
+                        };
+                        return await inner.get();
+                    }
+                }
+                """);
+
+        assertWellFormed(r);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(8, map.sourceLine(generatedLine(r, "$frame.b = $frame.$await1;")));
+        assertEquals(9, map.sourceLine(generatedLine(r, "$result.complete($frame.a + $frame.b + \"!\");")));
+        assertEquals(14, map.sourceLine(generatedLine(r, "$frame$1.c = $frame$1.$await0$1;")));
+        assertEquals(15, map.sourceLine(generatedLine(r, "$result$1.complete($frame$1.c + \"?\");")));
+        assertEquals(17, map.sourceLine(generatedLine(r, "$frame.$state = 1; // await, line 17")));
+        assertEquals(17, map.sourceLine(generatedLine(r, "$result.complete($frame.$await0);")));
+    }
+
+    @Test
     void equivalenceScenariosAreFullyMappedAndKeepTheirLines() {
         CompilationResult r = compile("Case.jasync", EquivalenceTest.sourceText());
         assertWellFormed(r);

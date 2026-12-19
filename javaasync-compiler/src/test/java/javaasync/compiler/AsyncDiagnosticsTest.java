@@ -118,6 +118,119 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
+    void asyncLambdasAreSupported() {
+        assertEquals(List.of(), codes("""
+                java.util.function.Supplier<CompletableFuture<String>> field = async () -> await f();
+                async CompletableFuture<String> m() {
+                    java.util.function.Function<String, CompletableFuture<String>> a = async x -> x + await f();
+                    java.util.function.BiFunction<String, String, CompletableFuture<Void>> b = async (x, y) -> {
+                        await f();
+                        return;
+                    };
+                    java.util.function.Supplier<CompletableFuture<Integer>> c = async () -> {
+                        java.util.function.Supplier<CompletableFuture<Integer>> d = async () -> 1;
+                        return await d.get();
+                    };
+                    int async = 1;
+                    return await a.apply("a") + async;
+                }
+                """));
+    }
+
+    @Test
+    void aLambdaWhoseTargetDoesNotReturnAFutureIsReported() {
+        assertEquals(List.of("JA1013 2 async"), codes("""
+                void m() {
+                    java.util.function.Supplier<String> s = async () -> "x";
+                }
+                """));
+        assertEquals(List.of("JA1013 2 async"), codes("""
+                void m() {
+                    Object o = async () -> "x";
+                }
+                """));
+        assertEquals(List.of("JA1013 2 async"), codes("""
+                void m() {
+                    java.util.function.Supplier<Object> s = async () -> "x";
+                }
+                """));
+    }
+
+    @Test
+    void anAsyncLambdaPassedToForEachIsReported() {
+        List<Diagnostic> diagnostics = compile("""
+                async CompletableFuture<Void> m(java.util.List<String> list) {
+                    list.forEach(async x -> { await f(); });
+                }
+                """);
+        assertEquals(List.of("JA1013"), diagnostics.stream().map(d -> d.code().id()).toList());
+        assertEquals(7, diagnostics.get(0).line());
+        assertTrue(diagnostics.get(0).message().contains("CompletableFuture<T>"), diagnostics.get(0).message());
+    }
+
+    @Test
+    void aLambdaThatDoesNotReturnTheResultTypeIsReportedByJavac() {
+        assertEquals(List.of("JA0002"), compile("""
+                void m() {
+                    java.util.function.Supplier<CompletableFuture<Integer>> s = async () -> { await f(); };
+                }
+                """).stream().map(d -> d.code().id()).toList());
+        List<Diagnostic> missingValue = compile("""
+                void m() {
+                    java.util.function.Supplier<CompletableFuture<Integer>> s = async () -> { return; };
+                }
+                """);
+        assertTrue(!missingValue.isEmpty() && missingValue.stream().allMatch(d -> d.code() == DiagnosticCode.JAVA),
+                missingValue.toString());
+    }
+
+    @Test
+    void awaitInAnOrdinaryLambdaInsideAnAsyncLambdaIsReported() {
+        assertEquals(List.of("JA1009 3 await"), codes("""
+                void m() {
+                    java.util.function.Supplier<CompletableFuture<Void>> s = async () -> {
+                        Runnable r = () -> { await f(); };
+                        return null;
+                    };
+                }
+                """));
+    }
+
+    @Test
+    void awaitInASynchronizedBlockOfAnAsyncLambdaIsReported() {
+        assertEquals(List.of("JA1010 3 await"), codes("""
+                void m() {
+                    java.util.function.Supplier<CompletableFuture<Void>> s = async () -> {
+                        synchronized (this) { await f(); }
+                        return null;
+                    };
+                }
+                """));
+    }
+
+    @Test
+    void reservedIdentifiersAreReportedInAsyncLambdas() {
+        assertEquals(List.of("JA1011 2 $x"), codes("""
+                void m() {
+                    java.util.function.Supplier<CompletableFuture<String>> s = async () -> { String $x = ""; return $x; };
+                }
+                """).subList(0, 1));
+    }
+
+    @Test
+    void anAsyncMethodInsideAnAsyncLambdaIsNotSupportedYet() {
+        assertEquals(List.of("JA9004 4 m2"), codes("""
+                void m() {
+                    java.util.function.Supplier<Object> s = async () -> {
+                        return new Object() {
+                            async CompletableFuture<String> m2() { return f(); }
+                        };
+                    };
+                }
+                """).stream().filter(c -> c.startsWith("JA9004")).toList());
+    }
+
+    @Test
     void recordPatternVariablesAcrossAwaitAreNotSupportedYet() {
         assumeTrue(Runtime.version().feature() >= 21, "pattern switches and record patterns need Java 21");
         assertEquals(List.of("JA9006 9 s"), codes("""
