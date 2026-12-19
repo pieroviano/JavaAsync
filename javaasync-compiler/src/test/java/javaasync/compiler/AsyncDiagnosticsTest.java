@@ -427,6 +427,57 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
+    void aLocalClassThatCopiesAVariableAndHasAConstructorReferenceIsNotSupported() {
+        assertEquals(List.of("JA9004 6 L"), codes("""
+                async CompletableFuture<Void> m(java.util.List<java.util.function.Supplier<Object>> list) {
+                    int j = 1;
+                    String s = "x";
+                    class L { public String toString() { return s + j; } }
+                    await f();
+                    list.add(L::new);
+                }
+                """));
+        assertEquals(List.of("JA9004 6 M"), codes("""
+                async CompletableFuture<Void> m(java.util.List<java.util.function.Supplier<Object>> list) {
+                    String s = "x";
+                    class L { public String toString() { return s; } }
+                    class M extends L { }
+                    await f();
+                    list.add(M::new);
+                }
+                """));
+    }
+
+    @Test
+    void aGenericSuperclassThatCopiesAVariableAndIsNamedInALambdaIsNotSupported() {
+        assertEquals(List.of("JA9004 5 M"), codes("""
+                async CompletableFuture<Void> m() {
+                    String s = "x";
+                    class L<T> { public String toString() { return s; } }
+                    class M extends L<String> { }
+                    Runnable r = () -> new M();
+                    await f();
+                }
+                """));
+    }
+
+    @Test
+    void aLocalRecordThatHasToBeRenamedIsNotSupported() {
+        assertEquals(List.of("JA9004 3 P", "JA9004 7 P"), codes("""
+                async CompletableFuture<Void> m() {
+                    {
+                        record P(int x) { }
+                        String a = new P(1).toString() + await f();
+                    }
+                    {
+                        record P(int x) { }
+                        String b = new P(2).toString() + await f();
+                    }
+                }
+                """));
+    }
+
+    @Test
     void aLocalClassThatUsesAVariableInThisCallArgumentsIsNotSupported() {
         assertEquals(List.of("JA9004 5 s"), codes("""
                 async CompletableFuture<Void> m() {

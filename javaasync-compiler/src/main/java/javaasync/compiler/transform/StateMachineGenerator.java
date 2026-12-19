@@ -67,7 +67,9 @@ public final class StateMachineGenerator {
     private static final char COPY_OPEN = '\uFFFC';
     private static final char COPY_END = '\uFFFB';
     private static final char COPY_CLOSE = '\uFFFA';
-    private static final Pattern COPY_MARK = Pattern.compile("([\uFFFC\uFFFB])(\\d+)(p?)\uFFFA");
+    private static final Pattern COPY_MARK = Pattern.compile("([\uFFFC\uFFFB])(\uFFF9?)(\\d+)(p?)\uFFFA");
+    /** Marks the copy marks that were made before the text was rendered: only the render of a lambda resolves them. */
+    private static final char COPY_EARLY = '\uFFF9';
     private static final Pattern LINE_MARK = Pattern.compile("\uFFFE(\\d+)\uFFFD");
     private static final Set<String> ASSIGNMENT_OPERATORS =
             Set.of("=", "+=", "-=", "*=", "/=", "&=", "|=", "^=", ">>=", ">>>=", "<<=", "%=");
@@ -850,20 +852,25 @@ public final class StateMachineGenerator {
             }
             captured.putIfAbsent(v.id(), v);
         }
-        boolean extendsCapturing = cls != null && cls.EXTENDS() != null
-                && capturingTypes.contains(cls.typeType().getText());
+        boolean extendsCapturing = cls != null && cls.EXTENDS() != null && namesCapturingType(cls.typeType());
         if (!captured.isEmpty() || extendsCapturing) {
             capturingTypes.add(name.getText());
             Token use = mentionInsideCode(name.getText());
             if (use != null) {
                 error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, use, "local class '" + name.getText() + "' takes the value"
                         + " of the variables it uses from the frame when an instance is created, which is right only"
-                        + " in the async body itself: it is named inside a lambda or a class, where an instance"
+                        + " in the async body itself: it is named inside a lambda or a class, or in a constructor reference, where an instance"
                         + " would take the value the frame holds then, not the one the lambda or class captured");
                 return;
             }
         }
         SemanticModel.TypeRename rename = model.typeRename(name);
+        if (rename != null && d.recordDeclaration() != null) {
+            error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, name, "local record '" + name.getText() + "' has the same name"
+                    + " as another type of the body: it would have to be renamed, and the toString() of a record"
+                    + " contains its simple name");
+            return;
+        }
         if (rename != null) {
             renamedTypes.add(rename.id());
             collectConstructorNames(d, rename.name());
@@ -904,6 +911,33 @@ public final class StateMachineGenerator {
         }
     }
 
+    /** Whether the superclass named by the type, before its type arguments, is a local class that copies variables. */
+    private boolean namesCapturingType(JavaAsyncParser.TypeTypeContext type) {
+        for (int i = type.getStart().getTokenIndex(); i <= type.getStop().getTokenIndex(); i++) {
+            Token t = tokens.get(i);
+            if (t.getText().equals("<")) {
+                break;
+            }
+            if (t.getType() == JavaAsyncLexer.IDENTIFIER && capturingTypes.contains(t.getText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether the node is the type of a constructor reference {@code T::new}: it creates an instance later. */
+    private static boolean isInConstructorReference(ParseTree node) {
+        for (ParseTree c = node.getParent(); c != null; c = c.getParent()) {
+            if (c instanceof JavaAsyncParser.MethodReferenceExpressionContext m) {
+                return m.NEW() != null;
+            }
+            if (c instanceof JavaAsyncParser.StatementContext || c instanceof JavaAsyncParser.BlockStatementContext) {
+                return false;
+            }
+        }
+        return false;
+    }
+
     /** Why the class cannot take a copy of the variable at the reference, or null if it can. */
     private String capturedProblem(JavaAsyncParser.ClassDeclarationContext cls, Variable v, TerminalNode reference) {
         if (cls == null) {
@@ -932,7 +966,7 @@ public final class StateMachineGenerator {
             Token t = tokens.get(i);
             TerminalNode node = terminals.get(i);
             if (t.getType() == JavaAsyncLexer.IDENTIFIER && t.getText().equals(type) && node != null
-                    && isCaptured(node) && !isConstructorName(node)) {
+                    && (isCaptured(node) || isInConstructorReference(node)) && !isConstructorName(node)) {
                 return t;
             }
         }
@@ -2102,7 +2136,10 @@ public final class StateMachineGenerator {
             result = target + " = " + compoundCast(type, binary, rhsType(rhs)) + "(" + old + " " + binary + " ("
                     + value + "))";
         }
-        return b.getParent() instanceof ExpressionContext ? "(" + result + ")" : result;
+        result = b.getParent() instanceof ExpressionContext ? "(" + result + ")" : result;
+        Variable assigned = op.equals("=") ? simpleAssignments.get(b) : null;
+        return assigned != null && !isCaptured(b) && hoisted.containsKey(assigned.id())
+                ? markCopy(b, assigned, result, String.valueOf(COPY_EARLY)) : result;
     }
 
     private static List<ExpressionContext> locationOperands(ExpressionContext lhs) {
@@ -2662,6 +2699,12 @@ public final class StateMachineGenerator {
                 }
             }
             if (replaced != null) {
+                if (root != null && replaced.indexOf(COPY_OPEN) >= 0) {
+                    java.util.regex.Matcher marks = COPY_MARK.matcher(replaced);
+                    while (marks.find()) {
+                        root.outermost().assigned.add(Integer.parseInt(marks.group(3)));
+                    }
+                }
                 sb.append(replaced);
                 i = end + 1;
             } else {
@@ -2745,8 +2788,13 @@ public final class StateMachineGenerator {
             java.util.regex.Matcher m = COPY_MARK.matcher(text);
             StringBuilder out = new StringBuilder();
             while (m.find()) {
-                String name = copies.get(Integer.parseInt(m.group(2)));
-                boolean paren = !m.group(3).isEmpty();
+                String name = copies.get(Integer.parseInt(m.group(3)));
+                if (name == null && !m.group(2).isEmpty()) {
+                    // Kept: a lambda of a later render may ask for the copy.
+                    m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(m.group()));
+                    continue;
+                }
+                boolean paren = !m.group(4).isEmpty();
                 String replacement = name == null ? ""
                         : m.group(1).charAt(0) == COPY_OPEN ? (paren ? "(" : "") + name + " = " : paren ? ")" : "";
                 m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(replacement));
@@ -2812,8 +2860,22 @@ public final class StateMachineGenerator {
             return text;
         }
         renderRoot.outermost().assigned.add(v.id());
+        if (text.startsWith(COPY_OPEN + "" + COPY_EARLY + v.id())) {
+            return text; // the text of an assignment with an await was marked when it was generated
+        }
+        return markCopy(assignment, v, text, "");
+    }
+
+    /**
+     * The text of the assignment between the marks that turn it into the copy, if a lambda after it asks for one.
+     * The marks of an assignment that contains an await are made while the states are generated, before the text is
+     * rendered: the text that holds them registers the variable when it is appended (see renderTokenRange).
+     */
+    private static String markCopy(BinaryOperatorExpressionContext assignment, Variable v, String text,
+                                   String early) {
         String paren = isStatementExpression(assignment) ? "" : "p";
-        return COPY_OPEN + "" + v.id() + paren + COPY_CLOSE + text + COPY_END + v.id() + paren + COPY_CLOSE;
+        return COPY_OPEN + early + v.id() + paren + COPY_CLOSE + text + COPY_END + early + v.id() + paren
+                + COPY_CLOSE;
     }
 
     /** Whether the expression is a statement of its own, which cannot be parenthesized. */
@@ -3080,6 +3142,9 @@ public final class StateMachineGenerator {
             current.addLine(stateIndent + d, nl, mappedLine(0));
         }
         pendingSnapshots.clear();
+        if (text.indexOf(COPY_OPEN) >= 0) {
+            text = COPY_MARK.matcher(text).replaceAll(""); // no lambda of the same text asked for the copy
+        }
         String[] lines = text.split("\r?\n", -1);
         for (int i = 0; i < lines.length; i++) {
             String l = lines[i];

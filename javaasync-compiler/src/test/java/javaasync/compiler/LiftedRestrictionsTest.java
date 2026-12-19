@@ -553,13 +553,15 @@ class LiftedRestrictionsTest {
                 }
                 String b;
                 {
-                    record Pair(String n) {
-                        Pair {
-                            n = n + "!";
+                    class Pair {
+                        final String n;
+
+                        Pair(String n) {
+                            this.n = n + "!";
                         }
                     }
                     List<Pair> pairs = List.of(new Pair("y"));
-                    b = await v("z") + pairs.get(0).n();
+                    b = await v("z") + pairs.get(0).n;
                 }
                 String c;
                 {
@@ -644,6 +646,48 @@ class LiftedRestrictionsTest {
                 Supplier<String> s = c ? (x = t("yes")) == null ? null : () -> x : (x = t("no")) == null ? null : () -> x;
                 await v(3);
                 return s.get();
+                """);
+        scenario("lambdaCapturesTheVariableAssignedByAnAwaitInTheSameExpression", """
+                String x;
+                Supplier<String> s = (x = await v("v")) == null ? null : () -> x;
+                await v(2);
+                return s.get() + x;
+                """);
+        scenario("lambdaAfterAnAwaitedAssignmentThatIsCalledOn", """
+                String x;
+                Supplier<String> s = (x = (await v(" w ")).trim()) == null ? null : () -> x;
+                await v(2);
+                return s.get() + x;
+                """);
+        scenario("lambdaAsAnArgumentAfterAnAwaitedAssignment", """
+                String z;
+                String r = (z = await v("z")) + call("-", () -> z);
+                await v(2);
+                return r + z;
+                """);
+        scenario("lambdaAfterAnAwaitedAssignmentAndAnotherAwait", """
+                String x;
+                Supplier<String> s = (x = await v("a")) != null && (await v(1)) > 0 ? () -> x + "?" : null;
+                await v(2);
+                return s.get() + x;
+                """);
+        scenario("lambdaAsAnArgumentAfterAnAwaitedAssignmentAndAnotherAwait", """
+                String x;
+                String r = call(x = await v("m"), () -> x + (await v(3)));
+                return r + x;
+                """.replace("(await v(3))", "\"3\""));
+        scenario("constructorReferenceOfAClassThatDoesNotCapture", """
+                List<Supplier<Object>> list = new ArrayList<>();
+                for (int i = 0; i < 2; i++) {
+                    class L {
+                        public String toString() {
+                            return "L";
+                        }
+                    }
+                    await v(i);
+                    list.add(L::new);
+                }
+                return list.get(0).get().toString() + list.get(1).get();
                 """);
     }
 

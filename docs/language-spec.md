@@ -380,15 +380,17 @@ by name.
     variables before the constructor of the superclass runs, so a method that the class overrides and the superclass
     constructor calls sees them; the initializer runs after it. (b) A variable is used in the arguments of
     `this(...)` or `super(...)`, which run before the initializer. (c) The name of the class (or of a class that
-    extends it) appears inside a lambda or a class body of the async body: javac copies there the value that the
+    extends it, also with type arguments) appears inside a lambda or a class body of the async body, or in a
+    constructor reference `Name::new`: javac copies there the value that the
     lambda or class captured, and the initializer would read the frame, which may hold the value of a later
     iteration.
   - **Names.** A local class whose simple name is also that of another local class of the body, or of another
     type that the body uses (a member class, an import), is renamed to `Name$N` (`N` numbers the local classes of
     the file). Every place that names it is rewritten using `javac`'s resolution of the name, never by text, so
-    the other types keep their meaning. Only the binary name and `getSimpleName()` of the renamed class differ
-    from what `javac` would give it, and `javac` chooses another binary name (`Outer$1Name`) for a moved class
-    anyway.
+    the other types keep their meaning. The binary name and `getSimpleName()` of a renamed class differ from what
+    `javac` would give it (and `javac` chooses another binary name, `Outer$1Name`, for a moved class anyway), so
+    the output of code that prints them differs. A local record that would have to be renamed is rejected
+    (JA9004): its generated `toString()` contains the simple name.
 - **Async methods of local and anonymous classes.** An async method in a class body inside an async body (method,
   lambda or another such method) is generated like an async lambda: as a body of its own, where it appears, with a
   `$Frame` of its own and suffixed names, reading the variables of the body around the class through the
