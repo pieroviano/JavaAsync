@@ -96,6 +96,28 @@ Long or blocking work between awaits occupies the thread that is running the
 method, which may belong to someone else's pool. Move such work onto your own
 executor in the same way.
 
+## Async lambdas as callbacks
+
+An async lambda is a function that returns a `CompletableFuture`, so it fits where the JDK or a library
+asks for one: `Stream.map`, your own `Function<A, CompletableFuture<B>>` or `Supplier<CompletableFuture<B>>`.
+
+```java
+Function<String, CompletableFuture<String>> page = async url -> await parse(await fetch(url)) + "!";
+List<CompletableFuture<Integer>> sizes = urls.stream()
+        .map(async u -> (await fetch(u)).length())
+        .toList();
+```
+
+- The lambda body runs on the caller's thread until its first incomplete `await`, then
+  continues where the awaited stage completes (as for a method, see above).
+- A target that does not return a `CompletableFuture`, such as `forEach`'s `Consumer`, is
+  an error (JA1013): write `forEach(x -> { ... })` and keep the futures, or use a method
+  that takes a `Function` returning a future. Nothing waits for the futures of a lambda
+  that a library discards.
+- A target whose method returns `CompletionStage<U>`, such as the function of `thenCompose`, is not
+  accepted yet (JA1013); use `await` in an async method instead.
+- `await ... on executor` works inside an async lambda too.
+
 ## Cancellation
 
 [`Cancellation.jasync`](../examples/interop/Cancellation.jasync)

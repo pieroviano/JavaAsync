@@ -157,6 +157,15 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
+    void aTargetThatReturnsACompletionStageIsNotSupportedYet() {
+        assertEquals(List.of("JA1013 2 async"), codes("""
+                void m() {
+                    f().thenCompose(async s -> g(s, s));
+                }
+                """).stream().map(c -> c.replaceFirst("^(JA1013 \\d+ async).*", "$1")).toList());
+    }
+
+    @Test
     void anAsyncLambdaPassedToForEachIsReported() {
         List<Diagnostic> diagnostics = compile("""
                 async CompletableFuture<Void> m(java.util.List<String> list) {

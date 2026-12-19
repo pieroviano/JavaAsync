@@ -84,6 +84,29 @@ class AsyncLambdaTest {
 
                 Supplier<CompletableFuture<String>> initialized = async () -> await v(name) + "!";
 
+    static final Function<Integer, CompletableFuture<Integer>> DOUBLE = async x -> x * 2;
+
+    final Supplier<CompletableFuture<String>> fromInitializer;
+
+    {
+        fromInitializer = async () -> {
+            String a = await v("i");
+            return a + a;
+        };
+    }
+
+    <T> CompletableFuture<T> wrap(T value) {
+        Function<T, CompletableFuture<T>> f = async y -> {
+            T copy = await v(y);
+            return copy;
+        };
+        return f.apply(value);
+    }
+
+    static String join(Supplier<CompletableFuture<String>> a, Supplier<CompletableFuture<String>> b) {
+        return a.get().join() + b.get().join();
+    }
+
             """;
 
     /** The text of the scenario methods, and the log and result each must have. */
@@ -301,6 +324,78 @@ class AsyncLambdaTest {
                         }
                     };
                     return await maker.get().get();
+                }
+                """);
+        scenario("staticFieldInitializerAndInstanceInitializer", "[v:i] => returned 4/ii", """
+                public async CompletableFuture<String> staticFieldInitializerAndInstanceInitializer() {
+                    return await DOUBLE.apply(2) + "/" + await fromInitializer.get();
+                }
+                """);
+        scenario("typeVariableOfTheEnclosingMethod", "[v:t] => returned t", """
+                public async CompletableFuture<String> typeVariableOfTheEnclosingMethod() {
+                    return await wrap("t");
+                }
+                """);
+        scenario("twoLambdasInOneStatement", "[v:1, v:2] => returned 12", """
+                public CompletableFuture<String> twoLambdasInOneStatement() {
+                    return CompletableFuture.completedFuture(join(async () -> "" + await v(1), async () -> "" + await v(2)));
+                }
+                """);
+        scenario("streamMapWithAnAsyncLambda", "[v:a, v:bb] => returned 3", """
+                public async CompletableFuture<String> streamMapWithAnAsyncLambda() {
+                    List<CompletableFuture<Integer>> sizes = List.of("a", "bb").stream()
+                            .map(async u -> (await v(u)).length())
+                            .toList();
+                    int total = 0;
+                    for (CompletableFuture<Integer> f : sizes) {
+                        total += await f;
+                    }
+                    return "" + total;
+                }
+                """);
+        scenario("lambdaInAConditionalAndCast", "[v:false, v:b] => returned b", """
+                public async CompletableFuture<String> lambdaInAConditionalAndCast() {
+                    boolean flag = await v(false);
+                    Supplier<CompletableFuture<String>> s = flag ? async () -> "a" : async () -> await v("b");
+                    Function<Integer, CompletableFuture<Integer>> f = (Function<Integer, CompletableFuture<Integer>>) async b -> b + 1;
+                    return await s.get();
+                }
+                """);
+        scenario("breakContinueAndFinallyInsideALambda", "[v:0, v:1, v:2] => returned 0.1.|2.", """
+                public async CompletableFuture<String> breakContinueAndFinallyInsideALambda() {
+                    Supplier<CompletableFuture<String>> s = async () -> {
+                        String r = "";
+                        outer:
+                        for (int i = 0; i < 5; i++) {
+                            try {
+                                r += await v(i) + ".";
+                                if (i == 1) {
+                                    continue outer;
+                                }
+                                if (i == 2) {
+                                    break outer;
+                                }
+                            } finally {
+                                if (i == 1) {
+                                    r += "|";
+                                }
+                            }
+                        }
+                        return r;
+                    };
+                    return await s.get();
+                }
+                """);
+        scenario("returnFromTryFinallyInsideALambda", "[v:a, v:f] => returned a!", """
+                public async CompletableFuture<String> returnFromTryFinallyInsideALambda() {
+                    Supplier<CompletableFuture<String>> s = async () -> {
+                        try {
+                            return await v("a") + "!";
+                        } finally {
+                            await v("f");
+                        }
+                    };
+                    return await s.get();
                 }
                 """);
     }
