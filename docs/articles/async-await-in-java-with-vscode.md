@@ -335,7 +335,7 @@ A reasonable rule of thumb:
 
 JavaAsync is young and says so:
 
-- **Version 0.1.0** is the first release of the compiler.
+- **Version 0.2.0** is the second release of the compiler.
 - **The editor and build integration** are in the development line: the VS Code extension, the Maven and Gradle
   plugins, and source-level debugging.
 - **Not supported yet:**
