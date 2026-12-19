@@ -228,8 +228,9 @@ wildcard (JA1004). No runtime library is needed.
   subscription's `cancel()` is the way to stop a stream). `yield return` anywhere else, including a lambda or
   a class inside a stream method, is JA1017. The rules of section 3 apply (no `throws`, not `synchronized`,
   no `$` names). `return` cannot start an expression, so `yield return` is never the `yield` of a switch
-  expression: `yield 1;` stays that, and a `yield return` inside a switch expression is the stream statement
-  and is rejected by `javac` like any `return` that leaves a switch expression (JA0002).
+  expression: `yield 1;` stays that, and a `yield return` inside a rule block of a switch expression is the stream
+  statement. The block still has to provide a value or throw, as `javac` requires (JA0002 otherwise: "switch rule
+  completes without providing a value"). A `yield return` inside a `synchronized` block is JA1010.
 - **Typing.** `e` must be assignable to `T` (JA0002 otherwise). The desugared view of `yield return e;` is
   `javaasync$.Await.<T>emit(e);`.
 - **Cold.** Calling the method creates the publisher and runs nothing. Each `subscribe` runs the body, from
@@ -248,7 +249,7 @@ wildcard (JA1004). No runtime library is needed.
 | The body ends normally | `onComplete`. |
 | The body ends with an exception | `onError(t)`, with the exception as it was thrown (a failed `await` throws the cause of the `CompletionException`, as everywhere). |
 | `request(n)` with `n <= 0` | `onError(IllegalArgumentException)` (rule 3.9), and the body stops as for a cancel. If the body has not started, the error is signalled by that `request`; otherwise the body stops at its next `yield return` or `await` and the error is signalled when it has ended. |
-| `cancel()` | The body stops at its next `yield return`, or at once, on the thread that cancelled, if it waits at one. Cancelling while the body awaits stops it when that `await` resumes. It stops by a `CancellationException` thrown at that point, so `finally` blocks and `close()` calls run, and no signal is sent after the cancel. A body that catches the exception and goes on stops again at its next `yield return` or `await`. Cancelling before the first `request` runs nothing. |
+| `cancel()` | The body stops at its next `yield return`, or at once, on the thread that cancelled, if it waits at one. Cancelling while the body awaits stops it when that `await` resumes. It stops like a `return;` at that point: `finally` blocks and `close()` calls run, no `catch` clause of the body can see or absorb the stop, and no signal is sent after the cancel. Cancelling before the first `request` runs nothing. |
 | `request` after `cancel`, or after the end | Ignored. |
 
 - **Signals are serial** (rule 1.3). `request` and `cancel` may be called from any thread, and from inside `onNext`
@@ -256,8 +257,9 @@ wildcard (JA1004). No runtime library is needed.
   the requester arrives second continues the body, as for the gate of an `await`; they never run it together.
 - **Stack depth.** A subscriber that requests one item inside `onNext`, or one that requests everything, does not make
   the stack grow: 100,000 items run in constant stack.
-- **A subscriber that throws** from `onNext` is considered to have cancelled (rule 2.13): the exception ends the
-  body at its `yield return`, `finally` blocks run, and nothing more is signalled, the exception included.
+- **A subscriber that throws** from `onNext` is considered to have cancelled (rule 2.13): the body stops at
+  its `yield return` as for a cancel (the body never sees the exception, whichever thread delivered the item),
+  `finally` blocks run, and nothing more is signalled, the exception included.
 - **With `for (await ...)`** (section 4b) the stream composes with other streams: leaving the loop cancels the
   producer, which runs its `finally` blocks.
 - Async lambdas that return a `Flow.Publisher` are not supported.

@@ -167,8 +167,7 @@ public class StreamProducers {
                     try {
                         subscriber.onNext(item);
                     } catch (java.lang.Throwable thrown) {
-                        cancelled = true; // a subscriber must not throw: its subscription is cancelled
-                        throw thrown;
+                        cancelled = true; // a subscriber must not throw: its subscription is cancelled, the body stops
                     }
                 }
 
@@ -226,7 +225,8 @@ public class StreamProducers {
                             case 4: { // line 28
                                 $frame.$item = null;
                                 if ($out.stopped()) {
-                                    throw new java.util.concurrent.CancellationException();
+                                    $result.complete(null);
+                                    return;
                                 }
                                 $frame.$state = 2; continue $machine;
                             }
@@ -395,8 +395,7 @@ public class StreamProducers {
                     try {
                         subscriber.onNext(item);
                     } catch (java.lang.Throwable thrown) {
-                        cancelled = true; // a subscriber must not throw: its subscription is cancelled
-                        throw thrown;
+                        cancelled = true; // a subscriber must not throw: its subscription is cancelled, the body stops
                     }
                 }
 
@@ -467,7 +466,7 @@ public class StreamProducers {
                             }
                             case 7: { // line 37
                                 if ($out.stopped()) {
-                                    throw new java.util.concurrent.CancellationException();
+                                    $frame.$fin0$kind = 2; $frame.$fin0$target = 8; $frame.$state = 2; continue $machine;
                                 }
                                 if ($frame.$error != null) {
                                     java.lang.Throwable $error = $frame.$error;
@@ -477,16 +476,16 @@ public class StreamProducers {
                                     throw $error;
                                 }
                                 $frame.$item = $frame.$await0;
-                                $frame.$state = 8; // yield return, line 37
+                                $frame.$state = 9; // yield return, line 37
                                 if ($out.emit($frame.$item)) {
                                     continue $machine; // requested already: run the next state now
                                 }
                                 return; // suspended: a request runs the next state
                             }
-                            case 8: { // line 37
+                            case 9: { // line 37
                                 $frame.$item = null;
                                 if ($out.stopped()) {
-                                    throw new java.util.concurrent.CancellationException();
+                                    $frame.$fin0$kind = 2; $frame.$fin0$target = 8; $frame.$state = 2; continue $machine;
                                 }
                                 $frame.$state = 5; continue $machine;
                             }
@@ -504,6 +503,10 @@ public class StreamProducers {
                                 $result.complete(null);
                                 return;
                             }
+                            case 8: {
+                                $result.complete(null);
+                                return;
+                            }
                             case 3: {
                                 $frame.$fin0$kind = 1;
                                 $frame.$fin0$ex = $frame.$exception;
@@ -518,7 +521,7 @@ public class StreamProducers {
                             case 4:
                             case 5:
                             case 7:
-                            case 8:
+                            case 9:
                             case 6:
                                 $frame.$exception = $t;
                                 $frame.$state = 3;
@@ -677,8 +680,7 @@ public class StreamProducers {
                     try {
                         subscriber.onNext(item);
                     } catch (java.lang.Throwable thrown) {
-                        cancelled = true; // a subscriber must not throw: its subscription is cancelled
-                        throw thrown;
+                        cancelled = true; // a subscriber must not throw: its subscription is cancelled, the body stops
                     }
                 }
 
@@ -887,7 +889,7 @@ public class StreamProducers {
                             }
                             case 3: { // line 46
                                 if ($out.stopped()) {
-                                    throw new java.util.concurrent.CancellationException();
+                                    $frame.$fin0$kind = 2; $frame.$fin0$target = 8; $frame.$state = 1; continue $machine;
                                 }
                                 $frame.$state = 4; continue $machine;
                             }
@@ -900,26 +902,26 @@ public class StreamProducers {
                             }
                             case 5: { // line 46
                                 if ($out.stopped()) {
-                                    throw new java.util.concurrent.CancellationException();
+                                    $frame.$fin0$kind = 2; $frame.$fin0$target = 8; $frame.$state = 1; continue $machine;
                                 }
                                 if (!$frame.$s0.poll()) { $frame.$state = 6; continue $machine; }
                                 $frame.n = $frame.$s0.take();
-                                if (!($frame.n % 2 == 0)) { $frame.$state = 8; continue $machine; }
+                                if (!($frame.n % 2 == 0)) { $frame.$state = 9; continue $machine; }
                                 $frame.$item = $frame.n * 2;
-                                $frame.$state = 9; // yield return, line 48
+                                $frame.$state = 10; // yield return, line 48
                                 if ($out.emit($frame.$item)) {
                                     continue $machine; // requested already: run the next state now
                                 }
                                 return; // suspended: a request runs the next state
                             }
-                            case 9: { // line 48
+                            case 10: { // line 48
                                 $frame.$item = null;
                                 if ($out.stopped()) {
-                                    throw new java.util.concurrent.CancellationException();
+                                    $frame.$fin0$kind = 2; $frame.$fin0$target = 8; $frame.$state = 1; continue $machine;
                                 }
-                                $frame.$state = 8; continue $machine;
+                                $frame.$state = 9; continue $machine;
                             }
-                            case 8: { // line 46
+                            case 9: { // line 46
                                 $frame.$state = 4; continue $machine;
                             }
                             case 6: { // line 46
@@ -930,9 +932,13 @@ public class StreamProducers {
                                 $frame.$s0.close();
                                 if ($frame.$fin0$kind == 1) { throw $frame.$fin0$ex; }
                                 if ($frame.$fin0$kind == 2) { $frame.$state = $frame.$fin0$target; continue $machine; }
-                                $frame.$state = 10; continue $machine;
+                                $frame.$state = 11; continue $machine;
                             }
-                            case 10: {
+                            case 11: {
+                                $result.complete(null);
+                                return;
+                            }
+                            case 8: {
                                 $result.complete(null);
                                 return;
                             }
@@ -950,8 +956,8 @@ public class StreamProducers {
                             case 3:
                             case 4:
                             case 5:
+                            case 10:
                             case 9:
-                            case 8:
                             case 6:
                                 $frame.$exception = $t;
                                 $frame.$state = 2;

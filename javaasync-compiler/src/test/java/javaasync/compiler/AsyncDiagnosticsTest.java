@@ -980,7 +980,7 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void aYieldReturnInsideASwitchExpressionIsAStreamStatementThatJavaRejects() {
+    void aYieldReturnInASwitchExpressionRuleThatProvidesNoValueIsRejectedByJava() {
         List<String> codes = codes("""
                 async java.util.concurrent.Flow.Publisher<Integer> m(int n) {
                     int k = switch (n) { default -> { yield return 1; } };
@@ -988,6 +988,17 @@ class AsyncDiagnosticsTest {
                 """);
         assertEquals(1, codes.size(), codes.toString());
         assertTrue(codes.get(0).startsWith("JA0002 2"), codes.toString());
+    }
+
+    @Test
+    void aYieldReturnInASynchronizedBlockIsReported() {
+        assertEquals(List.of("JA1010 3 yield"), codes("""
+                async java.util.concurrent.Flow.Publisher<Integer> m(Object lock) {
+                    synchronized (lock) {
+                        yield return 1;
+                    }
+                }
+                """));
     }
 
     @Test

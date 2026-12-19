@@ -180,7 +180,7 @@ async Flow.Publisher<String> values(Iterable<String> keys) {
 - **Where the body runs.** On the thread that called `request` or `subscribe` the first time, then on the thread that
   completed the awaited stage, or that made the request the body was waiting for.
 - **Cancelling.** `cancel()` stops the body at its next `yield return`, or when the `await` it is in resumes. It does
-  so by throwing `CancellationException` there, so `finally` blocks and `close()` calls run, and the subscriber
+  so like a `return;` there: `finally` blocks and `close()` calls run, no `catch` clause can absorb it, and the subscriber
   receives nothing afterwards. A body that waits at a `yield return` is stopped at once, on the cancelling thread.
 - **Errors.** An exception of the body, also a failed `await`, ends the stream with `onError`. `request(0)`
   or a negative request ends it with `onError(IllegalArgumentException)`, as the Reactive Streams rules require.

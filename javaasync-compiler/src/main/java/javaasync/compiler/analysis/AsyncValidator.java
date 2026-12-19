@@ -317,6 +317,13 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         ParserRuleContext body = enclosingMethodBody(ctx);
         Draft method = methodsByBody.get(body);
         if (method != null && method.stream()) {
+            for (RuleContext c = ctx.parent; c != null && c != body; c = c.parent) {
+                if (c instanceof JavaAsyncParser.StatementContext s && s.SYNCHRONIZED() != null) {
+                    error(DiagnosticCode.AWAIT_IN_SYNCHRONIZED, ctx.YIELD().getSymbol(),
+                            "'yield return' cannot be used inside a synchronized block");
+                    return;
+                }
+            }
             method.yieldReturns().add(ctx);
         } else if (method != null || body == null || !rejectedBodies.contains(body)) {
             error(DiagnosticCode.YIELD_RETURN_OUTSIDE_STREAM, ctx.YIELD().getSymbol(),

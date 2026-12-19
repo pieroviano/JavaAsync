@@ -1340,8 +1340,9 @@ public final class StateMachineGenerator {
      */
     private void cancelCheck() {
         if (method.stream()) {
+            // a stop ends the body like 'return;': catch clauses of the body cannot swallow it, finally blocks run
             gen("if ($out.stopped()) {\n"
-                    + INDENT + "throw new java.util.concurrent.CancellationException();\n"
+                    + INDENT + returnCode(null, "\n" + INDENT) + "\n"
                     + "}");
         } else if (method.cancellable()) {
             gen("if ($result.isCancelled()) {\n"
@@ -1694,8 +1695,7 @@ public final class StateMachineGenerator {
                 "        try {",
                 "            subscriber.onNext(item);",
                 "        } catch (java.lang.Throwable thrown) {",
-                "            cancelled = true; // a subscriber must not throw: its subscription is cancelled",
-                "            throw thrown;",
+                "            cancelled = true; // a subscriber must not throw: its subscription is cancelled, the body stops",
                 "        }",
                 "    }",
                 "",

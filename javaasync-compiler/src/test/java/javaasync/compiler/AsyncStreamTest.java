@@ -105,6 +105,44 @@ class AsyncStreamTest {
                     }
                 }
 
+                /** Catch clauses around a yield return must not absorb the stop of the stream. */
+                public async Flow.Publisher<Integer> catching(int n) {
+                    int i = 0;
+                    try {
+                        while (i < n) {
+                            try {
+                                yield return i++;
+                            } catch (RuntimeException e) {
+                                log.add("caught:" + e.getMessage());
+                            }
+                        }
+                    } finally {
+                        log.add("end");
+                    }
+                }
+
+                public async Flow.Publisher<Integer> catchingAwait(CompletableFuture<Integer> gate, int n) {
+                    try {
+                        for (int i = 0; i < n; i++) {
+                            try {
+                                yield return await gate;
+                            } catch (Exception e) {
+                                log.add("caught:" + e.getMessage());
+                            }
+                        }
+                    } finally {
+                        log.add("end");
+                    }
+                }
+
+                public async Flow.Publisher<Integer> inSwitch(int k) {
+                    int x = switch (k) {
+                        case 1 -> { yield return 5; yield 7; }
+                        default -> 0;
+                    };
+                    yield return x;
+                }
+
                 public async Flow.Publisher<Integer> failing(int ok) {
                     for (int i = 0; i < ok; i++) {
                         yield return i;
@@ -261,6 +299,8 @@ class AsyncStreamTest {
         /** Cancels at this item, counting from 1; 0 for never. */
         int cancelAt;
         private int items;
+        /** Throws from onNext at this item, counting from 1; 0 for never. */
+        int throwAt;
         private final java.util.concurrent.locks.ReentrantLock inSignal = new java.util.concurrent.locks.ReentrantLock();
 
         Probe(long initial, long each) {
@@ -304,6 +344,10 @@ class AsyncStreamTest {
         public void onNext(T item) {
             signal(String.valueOf(item));
             items++;
+            if (throwAt > 0 && items == throwAt) {
+                done();
+                throw new IllegalStateException("sub" + items);
+            }
             if (cancelAt > 0 && items == cancelAt) {
                 subscription.cancel();
             } else if (each > 0) {
@@ -625,6 +669,74 @@ class AsyncStreamTest {
 
         assertEquals(List.of("open", "finally"), log(s));
         assertEquals(List.of("subscribe", "a"), probe.events);
+    }
+
+    @Test
+    void aCatchAllAroundYieldReturnDoesNotAbsorbTheCancel() throws Exception {
+        Object s = newStreams();
+        Probe<Integer> probe = Probe.manual();
+        Flow.Publisher<Integer> p = call(s, "catching", 1_000_000);
+        p.subscribe(probe);
+        probe.subscription.request(1);
+
+        probe.subscription.cancel();
+
+        assertEquals(List.of("end"), log(s), "the body stopped at once, without entering a catch clause");
+        assertEquals(List.of("subscribe", "0"), probe.events);
+    }
+
+    @Test
+    void aCancelWhileAwaitingIsNotAbsorbedByACatchAllAroundTheAwait() throws Exception {
+        Object s = newStreams();
+        CompletableFuture<Integer> gate = new CompletableFuture<>();
+        Probe<Integer> probe = Probe.manual();
+        Flow.Publisher<Integer> p = call(s, "catchingAwait", gate, 1_000_000);
+        p.subscribe(probe);
+        probe.subscription.request(1);
+        probe.subscription.cancel();
+        gate.complete(1);
+
+        assertEquals(List.of("end"), log(s));
+        assertEquals(List.of("subscribe"), probe.events);
+    }
+
+    @Test
+    void aSubscriberThatThrowsFromOnNextStopsTheBodyWithoutShowingItTheException() throws Exception {
+        Object s = newStreams();
+        Probe<Integer> probe = Probe.unbounded();
+        probe.throwAt = 1;
+        Flow.Publisher<Integer> p = call(s, "catching", 10);
+        p.subscribe(probe);
+
+        assertEquals(List.of("end"), log(s), "the body saw no exception");
+        assertEquals(List.of("subscribe", "0"), probe.events, "nothing is signalled afterwards");
+    }
+
+    @Test
+    void aSubscriberThatThrowsFromOnNextOnAResumeStopsTheBodyTheSameWay() throws Exception {
+        Object s = newStreams();
+        Probe<Integer> probe = Probe.manual();
+        probe.throwAt = 2;
+        Flow.Publisher<Integer> p = call(s, "catching", 10);
+        p.subscribe(probe);
+        probe.subscription.request(1);
+        probe.subscription.request(1);
+
+        assertEquals(List.of("end"), log(s));
+        assertEquals(List.of("subscribe", "0", "1"), probe.events);
+    }
+
+    @Test
+    void aYieldReturnInASwitchExpressionRuleBlockIsAStreamStatement() throws Exception {
+        Probe<Integer> one = Probe.unbounded();
+        ((Flow.Publisher<Integer>) call(newStreams(), "inSwitch", 1)).subscribe(one);
+        one.await();
+        assertEquals(List.of("subscribe", "5", "7", "complete"), one.events);
+
+        Probe<Integer> other = Probe.unbounded();
+        ((Flow.Publisher<Integer>) call(newStreams(), "inSwitch", 2)).subscribe(other);
+        other.await();
+        assertEquals(List.of("subscribe", "0", "complete"), other.events);
     }
 
     // ------------------------------------------------------------------------------------------------------
