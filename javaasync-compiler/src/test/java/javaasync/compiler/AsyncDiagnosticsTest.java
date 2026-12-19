@@ -941,7 +941,8 @@ class AsyncDiagnosticsTest {
                     yield return 2;
                 }
                 """));
-        assertEquals(List.of("JA1017 3 yield"), codes("""
+        // An async lambda with a 'yield return' is a stream lambda (since 0.5.0): it cannot return a value.
+        assertEquals(List.of("JA1007 4 return"), codes("""
                 async java.util.concurrent.Flow.Publisher<Integer> m() {
                     java.util.function.Supplier<CompletableFuture<Integer>> s = async () -> {
                         yield return 1;
@@ -1018,6 +1019,155 @@ class AsyncDiagnosticsTest {
                 """));
         assertEquals(List.of("JA1004 1 java"), codes("""
                 async java.util.concurrent.Flow.Publisher<String>[] m() { return null; }
+                """));
+    }
+
+    // async lambdas that produce streams
+
+    @Test
+    void aStreamLambdaIsSupported() {
+        assertEquals(List.of(), codes("""
+                void m() {
+                    java.util.function.Function<Integer, java.util.concurrent.Flow.Publisher<String>> f = async n -> {
+                        yield return "a" + n;
+                        yield return await f();
+                    };
+                    java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> empty = async () -> { };
+                    java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> early = async () -> {
+                        if (g("a", "b").isEmpty()) {
+                            return;
+                        }
+                        yield return "x";
+                    };
+                }
+                """));
+    }
+
+    @Test
+    void aStreamLambdaWithAnExpressionBodyIsReported() {
+        List<Diagnostic> diagnostics = compile("""
+                void m() {
+                    java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> s = async () -> "x";
+                }
+                """);
+        assertEquals(List.of("JA1019"), diagnostics.stream().map(d -> d.code().id()).toList(), diagnostics.toString());
+        assertEquals(FIRST_MEMBER_LINE + 1, diagnostics.get(0).line());
+        assertTrue(diagnostics.get(0).message().contains("block body"), diagnostics.get(0).message());
+        assertEquals(List.of("JA1019 2 async"), codes("""
+                void m() {
+                    java.util.function.Function<String, java.util.concurrent.Flow.Publisher<String>> s = async x -> await f();
+                }
+                """));
+    }
+
+    @Test
+    void aReturnWithAValueInAStreamLambdaIsReported() {
+        assertEquals(List.of("JA1007 3 return"), codes("""
+                void m() {
+                    java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> s = async () -> {
+                        return "x";
+                    };
+                }
+                """));
+        assertEquals(List.of("JA1007 4 return"), codes("""
+                void m() {
+                    java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> s = async () -> {
+                        yield return "a";
+                        return "x";
+                    };
+                }
+                """));
+    }
+
+    @Test
+    void aStreamLambdaWithAWrongTargetIsReported() {
+        for (String target : List.of("java.util.function.Supplier<CompletableFuture<String>>",
+                "java.util.function.Supplier<String>", "Runnable", "Object",
+                "java.util.function.Supplier<java.util.concurrent.Flow.Publisher<?>>")) {
+            List<Diagnostic> diagnostics = compile("""
+                    void m() {
+                        %s s = async () -> {
+                            yield return "x";
+                        };
+                    }
+                    """.formatted(target));
+            assertEquals(List.of("JA1013"), diagnostics.stream().map(d -> d.code().id()).toList(),
+                    target + ": " + diagnostics);
+            assertTrue(diagnostics.get(0).message().contains("yield return"), diagnostics.get(0).message());
+        }
+    }
+
+    @Test
+    void yieldReturnInALambdaThatReturnsAFutureIsReported() {
+        List<Diagnostic> diagnostics = compile("""
+                void m() {
+                    java.util.function.Supplier<CompletableFuture<Void>> s = async () -> {
+                        yield return "x";
+                    };
+                }
+                """);
+        assertEquals(List.of("JA1013"), diagnostics.stream().map(d -> d.code().id()).toList(), diagnostics.toString());
+        assertEquals(FIRST_MEMBER_LINE + 1, diagnostics.get(0).line());
+    }
+
+    @Test
+    void anItemOfAnotherTypeInAStreamLambdaIsReportedByJavac() {
+        List<Diagnostic> diagnostics = compile("""
+                void m() {
+                    java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> s = async () -> {
+                        yield return 42;
+                    };
+                }
+                """);
+        assertEquals(List.of("JA0002"), diagnostics.stream().map(d -> d.code().id()).toList(), diagnostics.toString());
+        assertEquals(FIRST_MEMBER_LINE + 2, diagnostics.get(0).line());
+    }
+
+    @Test
+    void aPlainAsyncLambdaWithAPublisherTargetCannotReturnAValue() {
+        assertEquals(List.of("JA1007 3 return"), codes("""
+                void m() {
+                    java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> s = async () -> {
+                        return "x";
+                    };
+                }
+                """));
+    }
+
+    @Test
+    void yieldReturnInAnOrdinaryLambdaInsideAStreamLambdaIsReported() {
+        assertEquals(List.of("JA1017 4 yield"), codes("""
+                void m() {
+                    java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> s = async () -> {
+                        Runnable r = () -> {
+                            yield return "x";
+                        };
+                    };
+                }
+                """));
+    }
+
+    @Test
+    void cancellableOnAStreamLambdaStaysReportedAsOnALambda() {
+        assertEquals(List.of("JA1015"), compile("""
+                void m() {
+                    java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> s = async(cancellable) () -> {
+                        yield return "x";
+                    };
+                }
+                """).stream().map(d -> d.code().id()).toList());
+    }
+
+    @Test
+    void awaitAndYieldReturnInASynchronizedBlockOfAStreamLambdaAreReported() {
+        assertEquals(List.of("JA1010 4 yield"), codes("""
+                void m(Object lock) {
+                    java.util.function.Supplier<java.util.concurrent.Flow.Publisher<String>> s = async () -> {
+                        synchronized (lock) {
+                            yield return "x";
+                        }
+                    };
+                }
                 """));
     }
 }

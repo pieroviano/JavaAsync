@@ -136,6 +136,10 @@ public final class StateMachineGenerator {
     private final String suffix;
     private final String resultType;
     private final boolean voidResult;
+    /** Whether the body produces a stream: a stream method, or a lambda whose target returns a Flow.Publisher. */
+    private final boolean stream;
+    /** The type of the items of a stream, or null. */
+    private final String itemType;
     private Map<Integer, String> activeSnapshotNames = new HashMap<>();
     private int renderId;
     /** More than 0 while a local class that is moved before the frame is rendered. */
@@ -220,22 +224,35 @@ public final class StateMachineGenerator {
         this.nl = unit.source().text().contains("\r\n") ? "\r\n" : "\n";
         if (method.isLambda()) {
             SemanticModel.LambdaResult result = model.lambdaResult(method.name());
-            this.resultType = result.type().orElse("java.lang.Object");
-            // A body that returns values completes with them, also with a Void result: they are evaluated.
-            this.voidResult = result.isVoid() && method.expressionBody() == null
-                    && method.returns().stream().allMatch(r -> r.expression().isEmpty());
+            this.stream = result.stream();
+            this.itemType = stream ? result.type().orElse("java.lang.Object") : null;
+            if (stream) {
+                // The body of a stream is a Void body; its completion ends the stream.
+                this.resultType = "java.lang.Void";
+                this.voidResult = true;
+            } else {
+                this.resultType = result.type().orElse("java.lang.Object");
+                // A body that returns values completes with them, also with a Void result: they are evaluated.
+                this.voidResult = result.isVoid() && method.expressionBody() == null
+                        && method.returns().stream().allMatch(r -> r.expression().isEmpty());
+            }
             if (result.type().isEmpty()) {
-                notDenotable(method.name(), "the result type of this async lambda");
+                notDenotable(method.name(), stream ? "the item type of this async stream lambda"
+                        : "the result type of this async lambda");
             }
         } else if (method.stream()) {
+            this.stream = true;
+            this.itemType = method.resultType();
             // The body of a stream is a Void body; its completion ends the stream.
             this.resultType = "java.lang.Void";
             this.voidResult = true;
         } else {
+            this.stream = false;
+            this.itemType = null;
             this.resultType = method.resultType();
             this.voidResult = method.voidResult();
         }
-        this.stateIndent = baseIndentation() + INDENT.repeat(method.stream() ? 7 : 6);
+        this.stateIndent = baseIndentation() + INDENT.repeat(stream ? 7 : 6);
     }
 
     /** The indentation of the line of a method declaration; of the line a lambda starts on. */
@@ -324,7 +341,7 @@ public final class StateMachineGenerator {
         registerAssignmentCopies();
         registerNestedLambdas();
 
-        if (method.stream()) {
+        if (stream) {
             declareEmitterClass(method.name().getLine());
         }
         begin(label());
@@ -534,7 +551,7 @@ public final class StateMachineGenerator {
     private Body assemble(List<String> parameterNames) {
         String base = baseIndentation();
         String outer = base + INDENT;
-        String i1 = method.stream() ? outer + INDENT : outer;
+        String i1 = stream ? outer + INDENT : outer;
         String i2 = i1 + INDENT;
         String i3 = i2 + INDENT;
         String i4 = i3 + INDENT;
@@ -544,7 +561,7 @@ public final class StateMachineGenerator {
         b.line(outer + "// JavaAsync: state machine for "
                 + (method.isLambda() ? "an async lambda" : "async method '" + method.name().getText() + "'")
                 + ". Variables used across 'await' are fields of $Frame.");
-        if (method.stream()) {
+        if (stream) {
             b.line(outer + "// The stream is cold: each subscriber runs the body, once it has requested an item.");
             b.line(outer + "return $subscriber -> {");
             b.line(i1 + "java.util.Objects.requireNonNull($subscriber, \"subscriber\");");
@@ -592,8 +609,8 @@ public final class StateMachineGenerator {
         }
         b.line(i1 + "final java.util.concurrent.CompletableFuture<" + resultType
                 + "> $result = new java.util.concurrent.CompletableFuture<>();");
-        if (method.stream()) {
-            b.line(i1 + "final $Emitter<" + method.resultType() + "> $out = new $Emitter<" + method.resultType()
+        if (stream) {
+            b.line(i1 + "final $Emitter<" + itemType + "> $out = new $Emitter<" + itemType
                     + ">($subscriber);");
         }
         // Casting to an intersection with a parameterized bound is unchecked: the value was of that type.
@@ -654,7 +671,7 @@ public final class StateMachineGenerator {
         if (unchecked) {
             b.line(i1 + "$frame.$step = $run;");
         }
-        if (method.stream()) {
+        if (stream) {
             b.line(i1 + "$result.whenComplete(($v, $e) -> $out.end($e));");
             b.line(i1 + "$out.open($frame.$step);");
             b.line(outer + "};");
@@ -1339,7 +1356,7 @@ public final class StateMachineGenerator {
      * body whose subscription was cancelled.
      */
     private void cancelCheck() {
-        if (method.stream()) {
+        if (stream) {
             // a stop ends the body like 'return;': catch clauses of the body cannot swallow it, finally blocks run
             gen("if ($out.stopped()) {\n"
                     + INDENT + returnCode(null, "\n" + INDENT) + "\n"
@@ -1527,7 +1544,7 @@ public final class StateMachineGenerator {
      */
     private void yieldReturnStatement(JavaAsyncParser.YieldReturnContext y) {
         if (itemField == null) {
-            itemField = field("$item", method.resultType());
+            itemField = field("$item", itemType);
         }
         line(itemField + " = " + expr(y.expression()) + ";");
         int resume = label();
@@ -1544,7 +1561,7 @@ public final class StateMachineGenerator {
 
     /** The indentation of the lines in the body of the generated method: one deeper for a stream. */
     private String bodyIndentation() {
-        return baseIndentation() + (method.stream() ? INDENT + INDENT : INDENT);
+        return baseIndentation() + (stream ? INDENT + INDENT : INDENT);
     }
 
     private boolean emitterClassDeclared;

@@ -35,8 +35,11 @@ public final class SemanticModel {
     public record TypeRename(int id, String name) {
     }
 
-    /** The {@code T} of the {@code CompletableFuture<T>} an async lambda returns, and whether it is {@code Void}. */
-    public record LambdaResult(Optional<String> type, boolean isVoid) {
+    /**
+     * The {@code T} of the {@code CompletableFuture<T>} an async lambda returns, and whether it is {@code Void}; for a
+     * lambda that returns a {@code Flow.Publisher<T>} ({@code stream}), the item type {@code T}.
+     */
+    public record LambdaResult(Optional<String> type, boolean isVoid, boolean stream) {
     }
 
     private final Map<Integer, Optional<String>> awaitTypes;

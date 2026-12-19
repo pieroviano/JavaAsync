@@ -252,14 +252,25 @@ public final class EditorSession {
                     int to = m.declaration().getStop().getStopIndex() + 1;
                     boolean hasProblem = problems(v.unit).stream()
                             .anyMatch(p -> p.range().start() < to && p.range().end() > from);
-                    if (!hasProblem && trees.getTypeMirror(path) != null
-                            && trees.getTypeMirror(path).getKind() == TypeKind.DECLARED) {
+                    if (trees.getTypeMirror(path) != null && trees.getTypeMirror(path).getKind() == TypeKind.DECLARED) {
                         var target = JavacAttribution.lambdaTarget(trees, types, elements, path);
-                        if (target.problem() != null) {
-                            Token at = m.name();
-                            found.add(new Problem(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET,
-                                    v.unit.parsed().source().name(), at.getLine(), at.getCharPositionInLine() + 1,
-                                    target.problem()), new Range(at.getStartIndex(), at.getStopIndex() + 1)));
+                        Token at = m.name();
+                        String file = v.unit.parsed().source().name();
+                        Range atName = new Range(at.getStartIndex(), at.getStopIndex() + 1);
+                        if (m.stream() && (target.problem() != null || !target.stream())) {
+                            // With 'yield return' the target must return a Flow.Publisher: javac's error is about the
+                            // Publisher that the view of the lambda returns, at the opening brace of its body.
+                            int open = m.bodyStart().getStartIndex();
+                            problems.getOrDefault(v.unit, new ArrayList<>()).removeIf(
+                                    p -> p.range().start() == open && p.diagnostic().code() == DiagnosticCode.JAVA);
+                            found.add(new Problem(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET, file,
+                                    at.getLine(), at.getCharPositionInLine() + 1,
+                                    JavacAttribution.STREAM_TARGET_MESSAGE), atName));
+                        } else if (!hasProblem && target.problem() != null) {
+                            found.add(new Problem(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET, file,
+                                    at.getLine(), at.getCharPositionInLine() + 1, target.problem()), atName));
+                        } else if (target.problem() == null && target.stream() && !m.stream()) {
+                            streamValueProblems(v, m, found);
                         }
                     }
                 }
@@ -269,6 +280,35 @@ public final class EditorSession {
         if (!found.isEmpty()) {
             problems.computeIfAbsent(v.unit, k -> new ArrayList<>()).addAll(found);
         }
+    }
+
+    /**
+     * A lambda without {@code yield return} whose target returns a {@code Flow.Publisher} is an empty stream: an
+     * expression body, or a {@code return} with a value, is an error, in place of javac's message about the future
+     * that the view of the lambda returns.
+     */
+    private void streamValueProblems(View v, AsyncMethod m, List<Problem> found) {
+        String file = v.unit.parsed().source().name();
+        List<int[]> ranges = new ArrayList<>();
+        if (m.expressionBody() != null) {
+            Token at = m.name();
+            found.add(new Problem(Diagnostic.error(DiagnosticCode.EXPRESSION_BODY_STREAM, file, at.getLine(),
+                    at.getCharPositionInLine() + 1, JavacAttribution.STREAM_EXPRESSION_MESSAGE),
+                    new Range(at.getStartIndex(), at.getStopIndex() + 1)));
+            ranges.add(new int[] {m.expressionBody().getStart().getStartIndex(),
+                    m.expressionBody().getStop().getStopIndex() + 1});
+        }
+        for (var r : m.returns()) {
+            if (!r.expression().isEmpty()) {
+                Token at = r.RETURN().getSymbol();
+                found.add(new Problem(Diagnostic.error(DiagnosticCode.RETURN_VALUE_IN_VOID_ASYNC, file, at.getLine(),
+                        at.getCharPositionInLine() + 1, JavacAttribution.STREAM_RETURN_MESSAGE),
+                        new Range(at.getStartIndex(), at.getStopIndex() + 1)));
+                ranges.add(new int[] {r.getStart().getStartIndex(), r.getStop().getStopIndex() + 1});
+            }
+        }
+        problems.getOrDefault(v.unit, new ArrayList<>()).removeIf(p -> p.diagnostic().code() == DiagnosticCode.JAVA
+                && ranges.stream().anyMatch(r -> p.range().start() >= r[0] && p.range().start() < r[1]));
     }
 
     private static Problem toProblem(javax.tools.Diagnostic<? extends JavaFileObject> d, View v) {

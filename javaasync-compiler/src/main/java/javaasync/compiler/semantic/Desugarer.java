@@ -65,11 +65,29 @@ final class Desugarer {
                     throw new UnsupportedOperationException();
                 }
 
-                public static java.util.concurrent.CompletableFuture<Void> done() {
+                public static <R extends java.util.concurrent.CompletableFuture<Void>
+                        & java.util.concurrent.Flow.Publisher<?>> R done() {
                     throw new UnsupportedOperationException();
                 }
 
-                public static <T> java.util.concurrent.CompletableFuture<T> probe() {
+                public static <X, R extends java.util.concurrent.CompletableFuture<X>
+                        & java.util.concurrent.Flow.Publisher<?>> R probe() {
+                    throw new UnsupportedOperationException();
+                }
+
+                public static <T> java.util.concurrent.Flow.Publisher<T> probeStream() {
+                    throw new UnsupportedOperationException();
+                }
+
+                public interface Sink<T> {
+                    void emit(T item);
+                }
+
+                public interface Body<T> {
+                    void run(Sink<T> sink) throws Throwable;
+                }
+
+                public static <T> java.util.concurrent.Flow.Publisher<T> stream(Body<T> body) {
                     throw new UnsupportedOperationException();
                 }
             }
@@ -149,7 +167,9 @@ final class Desugarer {
             if (m.isLambda()) {
                 if (probe && lambdaDepth(m, methods) == probeDepth) {
                     map.replace(open.getStartIndex(), close.getStopIndex() + 1,
-                            "{ return " + HELPER_CLASS + ".probe(); }");
+                            "{ return " + HELPER_CLASS + (m.stream() ? ".probeStream(); }" : ".probe(); }"));
+                } else if (m.stream()) {
+                    desugarStreamLambda(map, m, open, close);
                 } else {
                     desugarLambda(map, m, open, close);
                 }
@@ -231,6 +251,21 @@ final class Desugarer {
         map.insert(close.getStopIndex() + 1, end);
     }
 
+    /**
+     * The body of an async lambda with a {@code yield return}: the items go to a sink whose item type javac infers from
+     * the target of the lambda, as the type argument of the {@code Flow.Publisher} that the lambda returns.
+     */
+    private static void desugarStreamLambda(OffsetMap map, AsyncMethod m, Token open, Token close) {
+        String sink = sinkName(m);
+        map.insert(open.getStartIndex(), "{ return " + HELPER_CLASS + ".stream(" + sink + " -> { try ");
+        returnsAndAwaits(map, m, "");
+        map.insert(close.getStopIndex() + 1, CATCH_ALL + " }); }");
+    }
+
+    private static String sinkName(AsyncMethod m) {
+        return "javaasync$sink" + m.declaration().getStart().getStartIndex();
+    }
+
     private static void returnsAndAwaits(OffsetMap map, AsyncMethod m, String emptyReturn) {
         // Returns before awaits: 'return await f()' needs "result(" inserted before the await is replaced.
         for (JavaAsyncParser.StatementContext r : m.returns()) {
@@ -267,7 +302,7 @@ final class Desugarer {
                 continue; // a syntax error, reported by the parser
             }
             map.replace(y.YIELD().getSymbol().getStartIndex(), y.RETURN().getSymbol().getStopIndex() + 1,
-                    HELPER_CLASS + ".<" + m.resultType() + ">emit(");
+                    m.isLambda() ? sinkName(m) + ".emit(" : HELPER_CLASS + ".<" + m.resultType() + ">emit(");
             map.insert(y.expression().getStop().getStopIndex() + 1, ")");
         }
     }

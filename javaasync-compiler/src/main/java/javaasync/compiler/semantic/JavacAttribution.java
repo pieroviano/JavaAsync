@@ -217,32 +217,68 @@ public final class JavacAttribution {
         }
         // Level by level: the lambdas around the ones probed keep their bodies, so that a wrong target of a nested
         // lambda is found too. The lambdas inside one with a wrong target are left alone: their errors follow from it.
+        Map<AsyncMethod, Unit> streamTargets = new IdentityHashMap<>();
         for (int depth = 0; depth <= deepest; depth++) {
-            probeLevel(units, files, depth, wrongTarget, owners);
+            probeLevel(units, files, depth, wrongTarget, owners, streamTargets);
         }
-        if (wrongTarget.isEmpty()) {
+        if (wrongTarget.isEmpty() && streamTargets.isEmpty()) {
             return errors;
         }
         List<Diagnostic> result = new ArrayList<>();
+        List<Diagnostic> added = new ArrayList<>();
+        // A lambda without 'yield return' whose target returns a Flow.Publisher can only be an empty stream: a value
+        // is not allowed, and javac's message about it is about the CompletableFuture that the view returns.
+        List<Object[]> streamValues = new ArrayList<>(); // {Unit, start, end}
+        for (Map.Entry<AsyncMethod, Unit> s : streamTargets.entrySet()) {
+            AsyncMethod m = s.getKey();
+            Unit u = s.getValue();
+            if (wrongTarget.containsKey(m) || insideWrongTarget(m, u.methods(), wrongTarget)) {
+                continue;
+            }
+            String file = u.parsed().source().name();
+            if (m.expressionBody() != null) {
+                Token at = m.name();
+                added.add(Diagnostic.error(DiagnosticCode.EXPRESSION_BODY_STREAM, file, at.getLine(),
+                        at.getCharPositionInLine() + 1, STREAM_EXPRESSION_MESSAGE));
+                streamValues.add(new Object[] {u, m.expressionBody().getStart().getStartIndex(),
+                        m.expressionBody().getStop().getStopIndex() + 1});
+            }
+            for (var r : m.returns()) {
+                if (!r.expression().isEmpty()) {
+                    Token at = r.RETURN().getSymbol();
+                    added.add(Diagnostic.error(DiagnosticCode.RETURN_VALUE_IN_VOID_ASYNC, file, at.getLine(),
+                            at.getCharPositionInLine() + 1, STREAM_RETURN_MESSAGE));
+                    streamValues.add(new Object[] {u, r.getStart().getStartIndex(), r.getStop().getStopIndex() + 1});
+                }
+            }
+        }
         for (Diagnostic e : errors) {
             boolean covered = false;
             for (Map.Entry<AsyncMethod, Unit> o : owners.entrySet()) {
                 Unit u = o.getValue();
                 covered |= e.source().equals(u.parsed().source().name()) && inside(u, o.getKey(), offsetOf(u, e));
             }
+            for (Object[] v : streamValues) {
+                Unit u = (Unit) v[0];
+                int at = offsetOf(u, e);
+                covered |= e.source().equals(u.parsed().source().name()) && at >= (int) v[1] && at <= (int) v[2];
+            }
             if (!covered) {
                 result.add(e);
             }
         }
+        result.addAll(added);
         wrongTarget.forEach((m, e) -> result.add(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET,
                 owners.get(m).parsed().source().name(), m.name().getLine(), m.name().getCharPositionInLine() + 1,
-                TARGET_MESSAGE + ": " + e.message().replaceFirst("^javac: ", ""))));
+                (m.stream() ? STREAM_TARGET_MESSAGE : TARGET_MESSAGE) + ": "
+                        + e.message().replaceFirst("^javac: ", ""))));
         return result;
     }
 
     /** Attributes the sources with the async lambdas at {@code depth} probed; adds those that have an error left. */
     private static void probeLevel(List<Unit> units, StandardJavaFileManager files, int depth,
-                                   Map<AsyncMethod, Diagnostic> wrongTarget, Map<AsyncMethod, Unit> owners) {
+                                   Map<AsyncMethod, Diagnostic> wrongTarget, Map<AsyncMethod, Unit> owners,
+                                   Map<AsyncMethod, Unit> streamTargets) {
         Map<URI, Unit> probeUnits = new HashMap<>();
         Map<Unit, OffsetMap> maps = new IdentityHashMap<>();
         List<JavaFileObject> sources = new ArrayList<>();
@@ -258,8 +294,9 @@ public final class JavacAttribution {
         try {
             JavacTask task = (JavacTask) systemCompiler().getTask(null, files, probe,
                     List.of("-proc:none", "-implicit:none", "-Xlint:none"), null, sources);
-            task.parse();
+            Iterable<? extends CompilationUnitTree> parsed = task.parse();
             task.analyze();
+            recordStreamTargets(task, parsed, units, probeUnits, maps, depth, streamTargets);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -290,6 +327,40 @@ public final class JavacAttribution {
         }
     }
 
+    /** Records the lambdas without {@code yield return} at {@code depth} whose target returns a {@code Flow.Publisher}. */
+    private static void recordStreamTargets(JavacTask task, Iterable<? extends CompilationUnitTree> parsed,
+                                            List<Unit> units, Map<URI, Unit> probeUnits, Map<Unit, OffsetMap> maps,
+                                            int depth, Map<AsyncMethod, Unit> streamTargets) {
+        Trees trees = Trees.instance(task);
+        SourcePositions positions = trees.getSourcePositions();
+        for (CompilationUnitTree cu : parsed) {
+            Unit u = probeUnits.get(cu.getSourceFile().toUri());
+            if (u == null) {
+                continue;
+            }
+            Map<Integer, AsyncMethod> lambdas = new HashMap<>();
+            for (AsyncMethod m : u.methods()) {
+                if (m.isLambda() && !m.stream() && Desugarer.lambdaDepth(m, u.methods()) == depth) {
+                    lambdas.put(maps.get(u).toDerived(m.parameters().getStart().getStartIndex()), m);
+                }
+            }
+            if (lambdas.isEmpty()) {
+                continue;
+            }
+            new TreePathScanner<Void, Void>() {
+                @Override
+                public Void visitLambdaExpression(LambdaExpressionTree lambda, Void unused) {
+                    AsyncMethod m = lambdas.get((int) positions.getStartPosition(cu, lambda));
+                    if (m != null && trees.getTypeMirror(getCurrentPath()) instanceof DeclaredType target
+                            && lambdaTarget(trees, task.getTypes(), task.getElements(), getCurrentPath()).stream()) {
+                        streamTargets.put(m, u);
+                    }
+                    return super.visitLambdaExpression(lambda, unused);
+                }
+            }.scan(cu, null);
+        }
+    }
+
     private static boolean insideWrongTarget(AsyncMethod m, List<AsyncMethod> all,
                                              Map<AsyncMethod, Diagnostic> wrongTarget) {
         for (AsyncMethod b = AsyncValidator.enclosingBody(m, all); b != null; b = AsyncValidator.enclosingBody(b, all)) {
@@ -301,7 +372,16 @@ public final class JavacAttribution {
     }
 
     static final String TARGET_MESSAGE = "the target type of an async lambda must be a functional interface whose"
-            + " method returns CompletableFuture<T> or CompletionStage<T>";
+            + " method returns CompletableFuture<T>, CompletionStage<T> or Flow.Publisher<T>";
+
+    static final String STREAM_EXPRESSION_MESSAGE = "an async lambda whose target returns a Flow.Publisher needs a block body:"
+            + " a stream cannot return a value, so an expression body has no meaning; emit items with 'yield return e;'";
+
+    static final String STREAM_RETURN_MESSAGE = "cannot return a value from an async lambda whose target returns a"
+            + " Flow.Publisher: emit an item with 'yield return e;', end the stream with 'return;'";
+
+    static final String STREAM_TARGET_MESSAGE = "the target type of an async lambda with 'yield return' must be a"
+            + " functional interface whose method returns Flow.Publisher<T>, with a type argument that is not a wildcard";
 
     private static boolean insideLambda(AsyncMethod m, List<AsyncMethod> all) {
         for (AsyncMethod b = AsyncValidator.enclosingBody(m, all); b != null; b = AsyncValidator.enclosingBody(b, all)) {
@@ -360,26 +440,31 @@ public final class JavacAttribution {
         return Diagnostic.error(code, u.parsed().source().name(), line, offset - lineStart + 1, message);
     }
 
-    /** The check of the target type of an async lambda: its problem, or the {@code T} of its {@code CompletableFuture<T>}. */
-    record LambdaTarget(String problem, TypeMirror argument) {
+    /**
+     * The check of the target type of an async lambda: its problem, or the {@code T} of its
+     * {@code CompletableFuture<T>}, or the item type {@code T} of its {@code Flow.Publisher<T>} (then {@code stream}).
+     */
+    record LambdaTarget(String problem, TypeMirror argument, boolean stream) {
     }
 
     static LambdaTarget lambdaTarget(Trees trees, Types types, javax.lang.model.util.Elements elements, TreePath path) {
         TypeMirror target = trees.getTypeMirror(path);
         TypeMirror returned = target instanceof DeclaredType d ? descriptorReturn(types, elements, d) : null;
+        boolean stream = returned instanceof DeclaredType p && p.asElement() instanceof TypeElement pe
+                && pe.getQualifiedName().contentEquals("java.util.concurrent.Flow.Publisher");
         if (!(returned instanceof DeclaredType future) || !(future.asElement() instanceof TypeElement te)
-                || !(te.getQualifiedName().contentEquals("java.util.concurrent.CompletableFuture")
+                || !(stream || te.getQualifiedName().contentEquals("java.util.concurrent.CompletableFuture")
                         || te.getQualifiedName().contentEquals("java.util.concurrent.CompletionStage"))
                 || future.getTypeArguments().size() != 1) {
             return new LambdaTarget(TARGET_MESSAGE + ", found '" + (returned != null ? returned : target)
-                    + "' as the result", null);
+                    + "' as the result", null, false);
         }
         TypeMirror argument = future.getTypeArguments().get(0);
         if (argument.getKind() == TypeKind.WILDCARD) {
             return new LambdaTarget(TARGET_MESSAGE + " with a type argument that is not a wildcard, found '"
-                    + returned + "'", null);
+                    + returned + "'", null, false);
         }
-        return new LambdaTarget(null, argument);
+        return new LambdaTarget(null, argument, stream);
     }
 
     /** The return type of the single abstract method of a functional interface type, as a member of it. */
@@ -646,15 +731,28 @@ public final class JavacAttribution {
         private void recordLambdaResult(AsyncMethod lambda, TreePath path) {
             Token at = lambda.name();
             LambdaTarget target = lambdaTarget(trees, types, elements, path);
-            if (target.problem() != null) {
-                targetErrors.add(Diagnostic.error(DiagnosticCode.ASYNC_LAMBDA_TARGET, unit.parsed().source().name(),
-                        at.getLine(), at.getCharPositionInLine() + 1, target.problem()));
+            String problem = target.problem();
+            DiagnosticCode code = DiagnosticCode.ASYNC_LAMBDA_TARGET;
+            if (lambda.stream() && (problem != null || !target.stream())) {
+                problem = STREAM_TARGET_MESSAGE;
+            } else if (problem == null && target.stream() && lambda.expressionBody() != null) {
+                problem = STREAM_EXPRESSION_MESSAGE;
+                code = DiagnosticCode.EXPRESSION_BODY_STREAM;
+            } else if (problem == null && target.stream()
+                    && lambda.returns().stream().anyMatch(r -> !r.expression().isEmpty())) {
+                problem = STREAM_RETURN_MESSAGE;
+                code = DiagnosticCode.RETURN_VALUE_IN_VOID_ASYNC;
+            }
+            if (problem != null) {
+                targetErrors.add(Diagnostic.error(code, unit.parsed().source().name(),
+                        at.getLine(), at.getCharPositionInLine() + 1, problem));
                 return;
             }
             TypeMirror argument = target.argument();
             boolean isVoid = argument instanceof DeclaredType v && v.asElement() instanceof TypeElement ve
                     && ve.getQualifiedName().contentEquals("java.lang.Void");
-            lambdaResults.put(at.getStartIndex(), new SemanticModel.LambdaResult(print(argument), isVoid));
+            lambdaResults.put(at.getStartIndex(), new SemanticModel.LambdaResult(print(argument), isVoid,
+                    target.stream()));
         }
 
         /** The desugarer wraps an async body as {@code { try BODY ... }} or {@code { try { if (true) BODY } ... }}. */
@@ -854,6 +952,11 @@ public final class JavacAttribution {
             return candidate;
         }
 
+        private static boolean isStreamWrapper(LambdaExpressionTree lambda) {
+            return lambda.getParameters().size() == 1
+                    && lambda.getParameters().get(0).getName().toString().startsWith("javaasync$sink");
+        }
+
         /**
          * Whether a local class is declared in the body being scanned, or in the body of an async lambda or method
          * inside it, with no other lambda or class in between: the state machine of that body declares it before its
@@ -874,6 +977,9 @@ public final class JavacAttribution {
             for (TreePath p = path.getParentPath(); p != null; p = p.getParentPath()) {
                 com.sun.source.tree.Tree t = p.getLeaf();
                 if (t instanceof LambdaExpressionTree lambda) {
+                    if (isStreamWrapper(lambda)) {
+                        continue; // the lambda of the desugared view that holds the body of a stream lambda
+                    }
                     return asyncLambdas.containsKey((int) positions.getStartPosition(cu, lambda))
                             && (int) positions.getStartPosition(cu, lambda.getBody()) == innerBodyStart;
                 }

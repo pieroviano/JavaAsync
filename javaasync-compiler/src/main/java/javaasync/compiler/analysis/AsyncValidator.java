@@ -52,7 +52,12 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
 
         AsyncMethod build() {
             return new AsyncMethod(declaration, asyncModifiers, name, parameters, resultType, effectiveVoid(), body,
-                    returns, awaits, cancellable, awaitLoops, stream, yieldReturns);
+                    returns, awaits, cancellable, awaitLoops, stream || isLambda() && !yieldReturns.isEmpty(),
+                    yieldReturns);
+        }
+
+        private boolean isLambda() {
+            return declaration instanceof JavaAsyncParser.LambdaExpressionContext;
         }
 
         /**
@@ -143,7 +148,23 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     public static Result validate(ParsedUnit unit) {
         AsyncValidator v = new AsyncValidator(unit);
         new ParseTreeWalker().walk(v, unit.tree());
+        v.checkStreamLambdas();
         return new Result(v.methods.stream().map(Draft::build).toList(), List.copyOf(v.diagnostics));
+    }
+
+    /** A lambda with a {@code yield return} is a stream lambda: it cannot return a value. */
+    private void checkStreamLambdas() {
+        for (Draft d : methods) {
+            if (d.isLambda() && !d.yieldReturns().isEmpty()) {
+                for (JavaAsyncParser.StatementContext r : d.returns()) {
+                    if (!r.expression().isEmpty()) {
+                        error(DiagnosticCode.RETURN_VALUE_IN_VOID_ASYNC, r.RETURN().getSymbol(),
+                                "cannot return a value from an async lambda that emits items with 'yield return':"
+                                        + " it returns a Flow.Publisher; end the stream with 'return;'");
+                    }
+                }
+            }
+        }
     }
 
     /** The parts of a method declaration shared by the class and interface forms of the grammar. */
@@ -316,7 +337,7 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     public void enterYieldReturn(JavaAsyncParser.YieldReturnContext ctx) {
         ParserRuleContext body = enclosingMethodBody(ctx);
         Draft method = methodsByBody.get(body);
-        if (method != null && method.stream()) {
+        if (method != null && (method.stream() || method.isLambda())) {
             for (RuleContext c = ctx.parent; c != null && c != body; c = c.parent) {
                 if (c instanceof JavaAsyncParser.StatementContext s && s.SYNCHRONIZED() != null) {
                     error(DiagnosticCode.AWAIT_IN_SYNCHRONIZED, ctx.YIELD().getSymbol(),
