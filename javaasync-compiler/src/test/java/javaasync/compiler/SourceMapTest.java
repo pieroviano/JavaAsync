@@ -268,10 +268,10 @@ class SourceMapTest {
                 + 1 Hello.jasync
                 src/main/jasync/demo/Hello.jasync
                 *L
-                1:1
-                1,3:2
-                3:5
-                7,2:6
+                1#1:1
+                1#1,3:2
+                3#1:5
+                7#1,2:6
                 *E
                 """, map.toSmap("src\\main\\jasync\\demo\\Hello.jasync"));
     }

@@ -14,17 +14,24 @@ import java.util.List;
  * @param generatedRoot     where the Java for the main sources is written
  * @param testGeneratedRoot where the Java for the test sources is written
  * @param javaSourceRoots   directories with the project's {@code .java} files, where go to definition looks
+ * @param outputFolders     the class output folders of the Java build (where the debugger finds the classes); the SMAP is
+ *                          written into the classes there. Default: {@code target/classes} and {@code target/test-classes}
  */
 public record ProjectConfig(String root, List<String> classPath, List<String> sourceRoots,
                             List<String> testSourceRoots, String generatedRoot, String testGeneratedRoot,
-                            List<String> javaSourceRoots) {
+                            List<String> javaSourceRoots, List<String> outputFolders) {
+
+    public ProjectConfig(String root, List<String> classPath, List<String> sourceRoots, List<String> testSourceRoots,
+                         String generatedRoot, String testGeneratedRoot, List<String> javaSourceRoots) {
+        this(root, classPath, sourceRoots, testSourceRoots, generatedRoot, testGeneratedRoot, javaSourceRoots, null);
+    }
 
     public ProjectConfig(String root, List<String> classPath, List<String> sourceRoots, List<String> testSourceRoots,
                          String generatedRoot, String testGeneratedRoot) {
-        this(root, classPath, sourceRoots, testSourceRoots, generatedRoot, testGeneratedRoot, null);
+        this(root, classPath, sourceRoots, testSourceRoots, generatedRoot, testGeneratedRoot, null, null);
     }
 
     public ProjectConfig(String root) {
-        this(root, null, null, null, null, null, null);
+        this(root, null, null, null, null, null, null, null);
     }
 }

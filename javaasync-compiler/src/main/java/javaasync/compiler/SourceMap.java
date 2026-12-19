@@ -116,7 +116,8 @@ public final class SourceMap {
             while (i + run < sourceLines.length && sourceLines[i + run] == sourceLines[i] + run) {
                 run++;
             }
-            sb.append(sourceLines[i]);
+            // "#1" names the file explicitly: without it the JDK's JDI parser looks for file id 0 and fails.
+            sb.append(sourceLines[i]).append("#1");
             if (run > 1) {
                 sb.append(',').append(run);
             }

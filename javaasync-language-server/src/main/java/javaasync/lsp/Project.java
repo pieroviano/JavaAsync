@@ -27,6 +27,7 @@ final class Project implements AutoCloseable {
     private Path generatedRoot;
     private Path testGeneratedRoot;
     private List<Path> javaSourceRoots = List.of();
+    private List<Path> outputFolders = List.of();
     private long version;
     private final Map<String, Analysis> analyses = new HashMap<>();
     private final Map<String, Long> analysisVersions = new HashMap<>();
@@ -51,6 +52,7 @@ final class Project implements AutoCloseable {
         all.addAll(testSourceRoots);
         javaSourceRoots = paths(config.javaSourceRoots(), maven
                 ? List.of(root.resolve("src/main/java"), root.resolve("src/test/java")) : List.of(root));
+        outputFolders = paths(config.outputFolders(), List.of(root.resolve("target/classes"), root.resolve("target/test-classes")));
         workspace.setSourcePath(all);
         workspace.setClassPath(paths(config.classPath(), List.of()));
         invalidate();
@@ -98,6 +100,10 @@ final class Project implements AutoCloseable {
     void closeDocument(String uri) {
         workspace.closeDocument(uri);
         invalidate();
+    }
+
+    synchronized List<Path> outputFolders() {
+        return outputFolders;
     }
 
     synchronized List<Path> javaSourceRoots() {

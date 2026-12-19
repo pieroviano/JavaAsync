@@ -52,7 +52,7 @@ public final class SmapInjector {
     }
 
     /** The {@code SourceFile} attribute of the class file, e.g. {@code Greeter.java}, or null. */
-    static String sourceFile(byte[] classFile) {
+    public static String sourceFile(byte[] classFile) {
         String[] result = new String[1];
         new ClassReader(classFile).accept(new ClassVisitor(Opcodes.ASM9) {
             @Override

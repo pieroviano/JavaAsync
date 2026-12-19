@@ -86,6 +86,9 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
     /** Where the codes of the diagnostics are explained. */
     static final String CODES_URL = "https://github.com/pieroviano/JavaAsync/blob/main/docs/language-spec.md#diagnostic-codes";
 
+    /** How often the build output is checked for classes that lost their SMAP. */
+    static final long SMAP_POLL_MILLIS = 1500;
+
     private final long debounceMillis;
     private final Runnable exitHandler;
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -94,6 +97,13 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
         return t;
     });
     private final ProjectRegistry projects = new ProjectRegistry();
+    private final SmapSync smap = new SmapSync();
+    /** Injects the SMAP into the build output: apart from the compiler thread, it only touches files. */
+    private final ScheduledExecutorService smapExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "javaasync-smap");
+        t.setDaemon(true);
+        return t;
+    });
     private final Map<String, String> openDocuments = new ConcurrentHashMap<>();
     private final Map<String, ScheduledFuture<?>> pending = new ConcurrentHashMap<>();
     /** Documents whose pending analysis must also generate: a later edit or reconfiguration does not cancel a save. */
@@ -108,6 +118,13 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
     public JavaAsyncServer(long debounceMillis, Runnable exitHandler) {
         this.debounceMillis = debounceMillis;
         this.exitHandler = exitHandler;
+        smapExecutor.scheduleWithFixedDelay(() -> {
+            try {
+                smap.injectAll(projects.all());
+            } catch (RuntimeException e) {
+                // The next round tries again.
+            }
+        }, SMAP_POLL_MILLIS, SMAP_POLL_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     @Override
@@ -185,6 +202,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
     @Override
     public void exit() {
         executor.shutdownNow();
+        smapExecutor.shutdownNow();
         projects.close();
         exitHandler.run();
     }
@@ -374,6 +392,11 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
             openDocuments.forEach((uri, text) -> projects.forFile(uri).setDocument(uri, text));
             new ArrayList<>(openDocuments.keySet()).forEach(u -> schedule(u, 0, false));
         });
+    }
+
+    @Override
+    public CompletableFuture<InjectSmapResult> injectSmap() {
+        return CompletableFuture.supplyAsync(() -> new InjectSmapResult(smap.injectAll(projects.all())), smapExecutor);
     }
 
     @Override

@@ -20,6 +20,10 @@
             <artifactId>javaasync-compiler</artifactId>
         </dependency>
         <dependency>
+            <groupId>javaasync</groupId>
+            <artifactId>javaasync-smap</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.eclipse.lsp4j</groupId>
             <artifactId>org.eclipse.lsp4j</artifactId>
         </dependency>

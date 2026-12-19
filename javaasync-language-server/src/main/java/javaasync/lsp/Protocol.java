@@ -26,6 +26,10 @@ public interface Protocol {
     record GenerateAllResult(int generated, int failed, List<String> failedUris) {
     }
 
+    /** What {@code javaasync/injectSmap} did: how many class files got a new SMAP. */
+    record InjectSmapResult(int classes) {
+    }
+
     @JsonNotification
     void configure(ConfigureParams params);
 
@@ -40,4 +44,12 @@ public interface Protocol {
     /** {@code javaasync/sourceLocation}: the line of the {@code .jasync} file for a line of its generated file; null if there is none. */
     @JsonRequest
     CompletableFuture<LineLocation> sourceLocation(LineParams params);
+
+    /**
+     * {@code javaasync/injectSmap}: writes the SMAP of every generated file into its compiled classes in the build
+     * output, so that the debugger shows {@code .jasync} sources. Safe to repeat; the Java build (ECJ in jdt.ls) drops
+     * the SMAP every time it recompiles a class, and the server also does this by itself every few seconds.
+     */
+    @JsonRequest
+    CompletableFuture<InjectSmapResult> injectSmap();
 }
