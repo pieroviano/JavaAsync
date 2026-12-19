@@ -426,6 +426,13 @@ public final class JavacAttribution {
         private final Map<Integer, SemanticModel.Kept> awaitKept = new HashMap<>();
         private final Map<Long, SemanticModel.Kept> expressionKept = new HashMap<>();
         private final Set<Long> unreachableReceivers = new HashSet<>();
+        private final Set<Long> overloadedLambdas = new HashSet<>();
+        private final Set<Integer> shadowedLocalClasses = new HashSet<>();
+        /** The local classes of the async bodies, with the offset of their closing brace, and the types they use. */
+        private final List<Object[]> localClasses = new ArrayList<>();
+        private final List<Object[]> typeUses = new ArrayList<>(); // {Element, start of the body}
+        /** The start of the body of the innermost async method or lambda being scanned. */
+        private int innerBodyStart = -1;
         /** The derived offsets of the body of the async method being scanned. */
         private int bodyStart = -1;
         private int bodyEnd = -1;
@@ -455,9 +462,24 @@ public final class JavacAttribution {
         SemanticModel collect() {
             inAsync.push(false);
             scan(cu, null);
+            findShadowedLocalClasses();
             return new SemanticModel(awaitTypes, declarations, references, expressionTypes, typeNames,
                     iterableElementTypes, constantNames, lambdaResults, awaitKept, expressionKept,
-                    unreachableReceivers);
+                    unreachableReceivers, overloadedLambdas, shadowedLocalClasses);
+        }
+
+        /** A local class whose simple name is, somewhere else in its async body, that of another type. */
+        private void findShadowedLocalClasses() {
+            for (Object[] local : localClasses) {
+                Element cls = (Element) local[0];
+                for (Object[] u : typeUses) {
+                    Element use = (Element) u[0];
+                    if (u[1].equals(local[2]) && !use.equals(cls) && use.getSimpleName().equals(cls.getSimpleName())) {
+                        shadowedLocalClasses.add((Integer) local[1]);
+                        break;
+                    }
+                }
+            }
         }
 
         private boolean active() {
@@ -475,9 +497,14 @@ public final class JavacAttribution {
                 accessible.clear();
             }
             inAsync.push(active() || async);
+            int savedInner = innerBodyStart;
+            if (async) {
+                innerBodyStart = (int) positions.getStartPosition(cu, method.getBody());
+            }
             try {
                 return super.visitMethod(method, unused);
             } finally {
+                innerBodyStart = savedInner;
                 inAsync.pop();
             }
         }
@@ -491,15 +518,96 @@ public final class JavacAttribution {
                 bodyEnd = (int) positions.getEndPosition(cu, lambda.getBody());
                 accessible.clear();
             }
+            int savedInner = innerBodyStart;
             if (async != null) {
+                innerBodyStart = (int) positions.getStartPosition(cu, lambda.getBody());
                 recordLambdaResult(async, new TreePath(getCurrentPath(), lambda));
             }
             inAsync.push(active() || async != null);
             try {
                 return super.visitLambdaExpression(lambda, unused);
             } finally {
+                innerBodyStart = savedInner;
                 inAsync.pop();
             }
+        }
+
+        @Override
+        public Void visitClass(com.sun.source.tree.ClassTree tree, Void unused) {
+            if (active()) {
+                Element element = trees.getElement(getCurrentPath());
+                if (element instanceof TypeElement type && type.getNestingKind() == javax.lang.model.element.NestingKind.LOCAL) {
+                    long end = positions.getEndPosition(cu, tree);
+                    if (end > 0) {
+                        localClasses.add(new Object[] {type, map.toOriginal((int) end - 1), bodyStart});
+                    }
+                }
+            }
+            return super.visitClass(tree, unused);
+        }
+
+        @Override
+        public Void visitNewClass(com.sun.source.tree.NewClassTree tree, Void unused) {
+            if (active() && trees.getElement(getCurrentPath()) instanceof ExecutableElement constructor) {
+                recordOverloadedLambdas(constructor, tree.getArguments(), null);
+            }
+            return super.visitNewClass(tree, unused);
+        }
+
+        /** The lambdas among the arguments of an invocation of a method or constructor that has an overload. */
+        private void recordOverloadedLambdas(ExecutableElement invoked, List<? extends ExpressionTree> arguments,
+                                             TypeMirror receiver) {
+            List<LambdaExpressionTree> lambdas = new ArrayList<>();
+            for (ExpressionTree a : arguments) {
+                ExpressionTree e = a;
+                while (e instanceof com.sun.source.tree.ParenthesizedTree p) {
+                    e = p.getExpression();
+                }
+                if (e instanceof LambdaExpressionTree l) {
+                    lambdas.add(l);
+                }
+            }
+            if (lambdas.isEmpty() || !hasOverload(invoked, arguments.size(), receiver)) {
+                return;
+            }
+            for (LambdaExpressionTree l : lambdas) {
+                overloadedLambdas.add(range(l));
+            }
+        }
+
+        /** The types whose members named like the invoked one can be what a call of it means. */
+        private List<TypeElement> callSites(ExecutableElement invoked, TypeMirror receiver, TreePath from) {
+            List<TypeElement> sites = new ArrayList<>();
+            if (invoked.getEnclosingElement() instanceof TypeElement owner) {
+                sites.add(owner);
+            }
+            if (receiver instanceof DeclaredType d && d.asElement() instanceof TypeElement t) {
+                sites.add(t);
+            }
+            for (TreePath p = from; p != null; p = p.getParentPath()) {
+                if (p.getLeaf() instanceof com.sun.source.tree.ClassTree
+                        && trees.getElement(p) instanceof TypeElement t) {
+                    sites.add(t);
+                }
+            }
+            return sites;
+        }
+
+        private boolean hasOverload(ExecutableElement invoked, int arguments, TypeMirror receiver) {
+            for (TypeElement site : callSites(invoked, receiver, getCurrentPath())) {
+                for (Element other : elements.getAllMembers(site)) {
+                    if (other instanceof ExecutableElement o && o.getKind() == invoked.getKind()
+                            && o.getSimpleName().equals(invoked.getSimpleName()) && !o.equals(invoked)
+                            && (o.getParameters().size() == arguments || o.isVarArgs() || invoked.isVarArgs())
+                            && !(o.getEnclosingElement() instanceof TypeElement ot
+                                    && invoked.getEnclosingElement() instanceof TypeElement it
+                                    && (elements.overrides(o, invoked, ot) || elements.overrides(invoked, o, it)
+                                    || elements.overrides(o, invoked, site) || elements.overrides(invoked, o, site)))) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /** The {@code T} of the {@code CompletableFuture<T>} that the functional interface of the lambda returns. */
@@ -542,6 +650,9 @@ public final class JavacAttribution {
                     SemanticModel.Kept kept = kept(type);
                     if (kept != null) {
                         expressionKept.put(range(tree), kept);
+                        if (kept.cast() == null && !isWeakUseSafe(tree, type)) {
+                            unreachableReceivers.add(range(tree));
+                        }
                     }
                 }
             }
@@ -570,6 +681,9 @@ public final class JavacAttribution {
                     references.put(original(identifier), variable(element, -1));
                 } else if (isTypeOrPackage(element)) {
                     typeNames.add(range(identifier));
+                    if (element.getKind() != ElementKind.PACKAGE) {
+                        typeUses.add(new Object[] {element, bodyStart});
+                    }
                 }
                 if (isConstant(element)) {
                     constantNames.add(range(identifier));
@@ -602,6 +716,12 @@ public final class JavacAttribution {
         @Override
         public Void visitMethodInvocation(MethodInvocationTree invocation, Void unused) {
             Element method = trees.getElement(getCurrentPath());
+            if (active() && method instanceof ExecutableElement invoked) {
+                TypeMirror receiver = invocation.getMethodSelect() instanceof MemberSelectTree select
+                        ? trees.getTypeMirror(new TreePath(new TreePath(getCurrentPath(), select), select.getExpression()))
+                        : null;
+                recordOverloadedLambdas(invoked, invocation.getArguments(), receiver);
+            }
             if (method != null && method.getSimpleName().contentEquals("await")
                     && method.getEnclosingElement() instanceof TypeElement owner
                     && owner.getQualifiedName().contentEquals(Desugarer.HELPER_CLASS)) {
@@ -723,10 +843,12 @@ public final class JavacAttribution {
             for (TreePath p = path.getParentPath(); p != null; p = p.getParentPath()) {
                 com.sun.source.tree.Tree t = p.getLeaf();
                 if (t instanceof LambdaExpressionTree lambda) {
-                    return asyncLambdas.containsKey((int) positions.getStartPosition(cu, lambda));
+                    return asyncLambdas.containsKey((int) positions.getStartPosition(cu, lambda))
+                            && (int) positions.getStartPosition(cu, lambda.getBody()) == innerBodyStart;
                 }
                 if (t instanceof MethodTree method) {
-                    return method.getBody() != null && containsAsyncBody(method);
+                    return method.getBody() != null && containsAsyncBody(method)
+                            && (int) positions.getStartPosition(cu, method.getBody()) == innerBodyStart;
                 }
                 if (t instanceof com.sun.source.tree.ClassTree || t instanceof com.sun.source.tree.NewClassTree) {
                     return false;
@@ -836,6 +958,254 @@ public final class JavacAttribution {
                 }
             }
             return types.getDeclaredType(element, arguments.toArray(new TypeMirror[0]));
+        }
+
+        /**
+         * Whether the value of an expression whose type cannot be written (kept as a weaker type, with no cast back)
+         * means the same where it is used: the use is a statement, an assignment or initializer that the weaker type
+         * fits, a cast, an {@code instanceof}, a comparison with null, a string concatenation, or a member select whose
+         * result has the type it has for the real one. As an argument, or as the receiver of a member whose result
+         * type depends on the type, it could pick another overload or infer another type, with no error.
+         */
+        private boolean isWeakUseSafe(Tree child, TypeMirror real) {
+            TreePath parentPath = getCurrentPath();
+            Tree c = child;
+            while (parentPath != null && parentPath.getLeaf() instanceof com.sun.source.tree.ParenthesizedTree) {
+                c = parentPath.getLeaf();
+                parentPath = parentPath.getParentPath();
+            }
+            if (parentPath == null) {
+                return false;
+            }
+            TypeMirror near = nearest(real, 0);
+            if (near == null) {
+                return false;
+            }
+            Tree parent = parentPath.getLeaf();
+            if (parent instanceof com.sun.source.tree.ExpressionStatementTree) {
+                return true;
+            }
+            if (parent instanceof com.sun.source.tree.AssignmentTree a) {
+                if (a.getVariable() == c) {
+                    return true;
+                }
+                return fits(near, trees.getTypeMirror(new TreePath(parentPath, a.getVariable())));
+            }
+            if (parent instanceof VariableTree v && v.getInitializer() == c) {
+                return fits(near, trees.getTypeMirror(parentPath));
+            }
+            if (parent instanceof com.sun.source.tree.TypeCastTree cast) {
+                TypeMirror target = trees.getTypeMirror(new TreePath(parentPath, cast.getType()));
+                return target != null && isCastable(near, target);
+            }
+            if (parent instanceof com.sun.source.tree.InstanceOfTree i && i.getExpression() == c
+                    && i.getType() != null) {
+                TypeMirror target = trees.getTypeMirror(new TreePath(parentPath, i.getType()));
+                return target != null && target.getKind() != TypeKind.ERROR && isCastable(near, target);
+            }
+            if (parent instanceof com.sun.source.tree.BinaryTree b) {
+                if (b.getKind() == Tree.Kind.EQUAL_TO || b.getKind() == Tree.Kind.NOT_EQUAL_TO) {
+                    Tree other = b.getLeftOperand() == c ? b.getRightOperand() : b.getLeftOperand();
+                    return other.getKind() == Tree.Kind.NULL_LITERAL;
+                }
+                if (b.getKind() == Tree.Kind.PLUS) {
+                    TypeMirror result = trees.getTypeMirror(parentPath);
+                    return result instanceof DeclaredType d && d.asElement() instanceof TypeElement t
+                            && t.getQualifiedName().contentEquals("java.lang.String");
+                }
+                return false;
+            }
+            if (parent instanceof MemberSelectTree select && select.getExpression() == c) {
+                return isMemberResultSame(parentPath, select, real, near);
+            }
+            if (parent instanceof MethodInvocationTree call) {
+                return isArgumentSafe(parentPath, call.getArguments(), c, real, near);
+            }
+            if (parent instanceof com.sun.source.tree.NewClassTree creation) {
+                return isArgumentSafe(parentPath, creation.getArguments(), c, real, near);
+            }
+            return false;
+        }
+
+        /** Whether a cast between the two types is allowed, by their erasures (the javax.lang.model API has no test). */
+        private boolean isCastable(TypeMirror from, TypeMirror to) {
+            TypeMirror a = types.erasure(from);
+            TypeMirror b = types.erasure(to);
+            if (types.isSubtype(a, b) || types.isSubtype(b, a)) {
+                return true;
+            }
+            if (types.asElement(a) instanceof TypeElement x && types.asElement(b) instanceof TypeElement y) {
+                return x.getKind().isInterface() && !y.getModifiers().contains(Modifier.FINAL)
+                        || y.getKind().isInterface() && !x.getModifiers().contains(Modifier.FINAL);
+            }
+            return false;
+        }
+
+        /**
+         * Whether, as the argument of a call, the kept type applies to the same methods or constructors that the real
+         * type does, so that the same one is chosen. Calls where inference or a variable arity could differ are not.
+         */
+        private boolean isArgumentSafe(TreePath callPath, List<? extends ExpressionTree> arguments, Tree c,
+                                       TypeMirror real, TypeMirror near) {
+            int index = -1;
+            TypeMirror[] actual = new TypeMirror[arguments.size()];
+            for (int i = 0; i < actual.length; i++) {
+                ExpressionTree argument = arguments.get(i);
+                Tree stripped = argument;
+                while (stripped instanceof com.sun.source.tree.ParenthesizedTree paren) {
+                    stripped = paren.getExpression();
+                }
+                if (stripped instanceof LambdaExpressionTree || stripped instanceof com.sun.source.tree.MemberReferenceTree) {
+                    return false;
+                }
+                if (stripped == c) {
+                    index = i;
+                    actual[i] = real;
+                } else {
+                    actual[i] = trees.getTypeMirror(new TreePath(callPath, argument));
+                    if (actual[i] == null || actual[i].getKind() == TypeKind.ERROR) {
+                        return false;
+                    }
+                }
+            }
+            if (index < 0 || !(trees.getElement(callPath) instanceof ExecutableElement invoked)) {
+                return false;
+            }
+            TypeMirror receiver = null;
+            List<ExecutableElement> candidates = new ArrayList<>();
+            if (callPath.getLeaf() instanceof MethodInvocationTree call) {
+                if (call.getMethodSelect() instanceof MemberSelectTree select) {
+                    receiver = trees.getTypeMirror(new TreePath(new TreePath(callPath, select), select.getExpression()));
+                }
+                for (TypeElement site : callSites(invoked, receiver, callPath)) {
+                    for (Element other : elements.getAllMembers(site)) {
+                        if (other instanceof ExecutableElement o && o.getKind() == ElementKind.METHOD
+                                && o.getSimpleName().equals(invoked.getSimpleName())) {
+                            candidates.add(o);
+                        }
+                    }
+                }
+            } else if (invoked.getEnclosingElement() instanceof TypeElement owner
+                    && owner.getNestingKind() != javax.lang.model.element.NestingKind.ANONYMOUS
+                    && owner.getTypeParameters().isEmpty()) {
+                for (Element other : owner.getEnclosedElements()) {
+                    if (other instanceof ExecutableElement o && o.getKind() == ElementKind.CONSTRUCTOR) {
+                        candidates.add(o);
+                    }
+                }
+            } else {
+                return false;
+            }
+            for (ExecutableElement o : candidates) {
+                if (o.isVarArgs()) {
+                    return false;
+                }
+                if (o.getParameters().size() != actual.length) {
+                    continue;
+                }
+                if (!o.getTypeParameters().isEmpty()) {
+                    return false;
+                }
+                List<? extends TypeMirror> parameters = parameterTypes(o, receiver);
+                boolean[] applies = new boolean[2];
+                for (int use = 0; use < 2; use++) {
+                    applies[use] = true;
+                    for (int i = 0; i < actual.length; i++) {
+                        if (containsTypeVariable(parameters.get(i))) {
+                            return false;
+                        }
+                        TypeMirror argument = i == index && use == 1 ? near : actual[i];
+                        applies[use] &= types.isAssignable(argument, parameters.get(i));
+                    }
+                }
+                if (applies[0] != applies[1]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private List<? extends TypeMirror> parameterTypes(ExecutableElement method, TypeMirror receiver) {
+            if (receiver instanceof DeclaredType site && method.getKind() == ElementKind.METHOD) {
+                try {
+                    return ((ExecutableType) types.asMemberOf(site, method)).getParameterTypes();
+                } catch (IllegalArgumentException e) {
+                    // not a member of the receiver's type: use the declared types
+                }
+            }
+            return ((ExecutableType) method.asType()).getParameterTypes();
+        }
+
+        private boolean containsTypeVariable(TypeMirror type) {
+            return switch (type.getKind()) {
+                case TYPEVAR -> true;
+                case ARRAY -> containsTypeVariable(((javax.lang.model.type.ArrayType) type).getComponentType());
+                case WILDCARD -> {
+                    WildcardType w = (WildcardType) type;
+                    yield w.getExtendsBound() != null && containsTypeVariable(w.getExtendsBound())
+                            || w.getSuperBound() != null && containsTypeVariable(w.getSuperBound());
+                }
+                case DECLARED -> ((DeclaredType) type).getTypeArguments().stream().anyMatch(this::containsTypeVariable);
+                default -> false;
+            };
+        }
+
+        /** The member of the kept type that {@code member} of the real type overrides, or the member itself. */
+        private Element inKeptType(Element member, TypeMirror real, DeclaredType site) {
+            if (member instanceof ExecutableElement m && types.asElement(real) instanceof TypeElement own
+                    && site.asElement() instanceof TypeElement kept) {
+                for (Element other : elements.getAllMembers(kept)) {
+                    if (other instanceof ExecutableElement o && o.getSimpleName().equals(m.getSimpleName())
+                            && elements.overrides(m, o, own)) {
+                        return o;
+                    }
+                }
+            }
+            return member;
+        }
+
+        /** Whether a value of the kept type {@code near} can be stored where a {@code target} is expected. */
+        private boolean fits(TypeMirror near, TypeMirror target) {
+            if (target == null || target.getKind() == TypeKind.ERROR) {
+                return false;
+            }
+            TypeMirror written = nearest(target, 0);
+            return written != null && types.isAssignable(near, written);
+        }
+
+        /** Whether the selected member has, seen from the kept type, the type javac gave it for the real one. */
+        private boolean isMemberResultSame(TreePath selectPath, MemberSelectTree select, TypeMirror real,
+                                           TypeMirror near) {
+            Element member = trees.getElement(selectPath);
+            if (member == null || member.getModifiers().contains(Modifier.STATIC) || !isReachable(member, real)) {
+                return false;
+            }
+            TreePath resultPath = selectPath;
+            if (member instanceof ExecutableElement m) {
+                TreePath up = selectPath.getParentPath();
+                if (!(up.getLeaf() instanceof MethodInvocationTree call) || call.getMethodSelect() != select
+                        || !m.getTypeParameters().isEmpty()) {
+                    return false;
+                }
+                resultPath = up;
+            }
+            TypeMirror actual = trees.getTypeMirror(resultPath);
+            if (actual == null || actual.getKind() == TypeKind.ERROR) {
+                return false;
+            }
+            if (real.getKind() == TypeKind.ARRAY) {
+                return actual.getKind() == TypeKind.INT;
+            }
+            if (!(near instanceof DeclaredType site)) {
+                return false;
+            }
+            try {
+                TypeMirror seen = types.asMemberOf(site, inKeptType(member, real, site));
+                TypeMirror expected = seen instanceof ExecutableType e ? e.getReturnType() : seen;
+                return types.isSameType(expected, actual);
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
         }
 
         /**

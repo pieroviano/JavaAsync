@@ -372,6 +372,22 @@ public final class StateMachineGenerator {
         return sb.toString();
     }
 
+    /** White space with line breaks, each preceded by the mark of the source line that the break ends. */
+    private static String markLines(String text, int firstLine) {
+        StringBuilder sb = new StringBuilder();
+        int line = firstLine;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n') {
+                int cr = sb.length() > 0 && sb.charAt(sb.length() - 1) == '\r' ? 1 : 0;
+                sb.insert(sb.length() - cr, "" + LINE_OPEN + line + LINE_CLOSE);
+                line++;
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
     /** Marks the end of each line of generated text with its source line, for the lines of {@link #emit}. */
     private static String withSourceLines(String text, List<Integer> sourceLines) {
         String[] lines = text.split("\n", -1);
@@ -494,10 +510,12 @@ public final class StateMachineGenerator {
         for (int i = 0; i < constantDeclarations.size(); i++) {
             // A constant, or a local class, which is source text with the lines of the source it comes from.
             String[] lines = (i1 + constantDeclarations.get(i).replace(VERBATIM_LINE, "")).split("\r?\n", -1);
+            int previous = constantLines.get(i) - 1;
             for (int k = 0; k < lines.length; k++) {
                 String l = lines[k];
                 // The lines of a local class are those of the source; a constant is on one source line.
-                int mapped = constantLines.get(i) + (localClassLines.contains(i) ? k : 0);
+                // A line of a local class with no mark follows the line before it.
+                int mapped = localClassLines.contains(i) ? previous + 1 : constantLines.get(i);
                 java.util.regex.Matcher mark = LINE_MARK.matcher(l);
                 if (mark.find()) {
                     mapped = Integer.parseInt(mark.group(1));
@@ -506,6 +524,7 @@ public final class StateMachineGenerator {
                     }
                 }
                 b.line(l, mapped);
+                previous = mapped;
             }
         }
         b.line(i1 + "final class $Frame {");
@@ -798,11 +817,18 @@ public final class StateMachineGenerator {
                     + " so the names must differ");
             return;
         }
+        if (model.isShadowingLocalClass(to)) {
+            error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, name, "the name of local class '" + name.getText() + "' is also"
+                    + " the name of another type used in this async method; the class is moved to the top of the"
+                    + " method, where that name would mean the local class everywhere, so the names must differ");
+            return;
+        }
         localClassDepth++;
         try {
             localClassLines.add(constantDeclarations.size());
             constantLines.add(name.getLine());
-            constantDeclarations.add(render(d));
+            // The last line has no line break to carry its mark.
+            constantDeclarations.add(render(d) + LINE_OPEN + d.getStop().getLine() + LINE_CLOSE);
         } finally {
             localClassDepth--;
         }
@@ -1410,7 +1436,11 @@ public final class StateMachineGenerator {
         }
         if (p.componentPatternList() != null) {
             for (JavaAsyncParser.ComponentPatternContext c : p.componentPatternList().componentPattern()) {
-                collectBindingNames(c.pattern(), names);
+                if (c.pattern() != null) {
+                    collectBindingNames(c.pattern(), names);
+                } else if (!"_".equals(c.identifier().getText())) {
+                    names.add(c.identifier().getStart());
+                }
             }
         }
     }
@@ -2489,7 +2519,11 @@ public final class StateMachineGenerator {
             } else {
                 Token t = tokens.get(i);
                 renderedBy.put(i, id);
-                sb.append(variableText(t, snapshotNames));
+                String text = variableText(t, snapshotNames);
+                if (localClassDepth > 0 && t.getType() == JavaAsyncLexer.WS && text.indexOf('\n') >= 0) {
+                    text = markLines(text, t.getLine());
+                }
+                sb.append(text);
                 end = i++;
             }
             if (root != null) {
@@ -2580,11 +2614,21 @@ public final class StateMachineGenerator {
      */
     private final class InlineCapture {
         final boolean allowed;
+        /** The tokens of the arguments of an anonymous class, which run before the copies could be taken. */
+        final int argumentsFrom;
+        final int argumentsTo;
         final Map<Integer, String> names = new LinkedHashMap<>();
         final List<String> assignments = new ArrayList<>();
 
-        InlineCapture(boolean allowed) {
+        InlineCapture(boolean allowed, int argumentsFrom, int argumentsTo) {
             this.allowed = allowed;
+            this.argumentsFrom = argumentsFrom;
+            this.argumentsTo = argumentsTo;
+        }
+
+        /** Whether the creation arguments assign the variable: a copy taken first would have its old value. */
+        boolean assignsInArguments(Variable v) {
+            return argumentsTo > argumentsFrom && isAssignedBetween(v, argumentsFrom, argumentsTo);
         }
 
         String copy(Variable v, String field) {
@@ -2616,9 +2660,16 @@ public final class StateMachineGenerator {
     private String wrapCaptures(ParserRuleContext ctx) {
         RenderRoot root = renderRoot.outermost();
         // A cast takes no conditional of lambdas; a loop would assign the blank final once more.
+        // The conditional keeps neither the target type of a lambda in an overloaded call, nor a statement expression.
         boolean allowed = !(ctx.getParent() instanceof JavaAsyncParser.CastExpressionContext)
-                && !insideLoop(ctx, root.start, root.stop);
-        InlineCapture inline = new InlineCapture(allowed);
+                && !insideLoop(ctx, root.start, root.stop)
+                && !(ctx.getParent() instanceof StatementContext st && st.statementExpression == ctx)
+                && !(ctx instanceof JavaAsyncParser.ExpressionLambdaContext && model.isOverloadedArgument(ctx));
+        int argumentsTo = -1;
+        if (ctx instanceof JavaAsyncParser.ObjectCreationExpressionContext o) {
+            argumentsTo = o.creator().classCreatorRest().classBody().getStart().getTokenIndex();
+        }
+        InlineCapture inline = new InlineCapture(allowed, ctx.getStart().getTokenIndex(), argumentsTo);
         inlineCaptures.push(inline);
         String text;
         try {
@@ -2736,13 +2787,14 @@ public final class StateMachineGenerator {
         // copy is then taken where the lambda or class is created, when that point can be told.
         if (renderRoot != null && isAssignedBetween(v, renderRoot.outermost().start, t.getTokenIndex())) {
             InlineCapture inline = inlineCaptures.peek();
-            if (inline != null && inline.allowed) {
+            if (inline != null && inline.allowed && !inline.assignsInArguments(v)) {
                 return inline.copy(v, field);
             }
             if (reportedCaptures.add(v.id())) {
                 error(DiagnosticCode.CAPTURE_AFTER_ASSIGNMENT, t, "'" + v.name() + "' is captured here after it is"
                         + " assigned in the same statement or expression, and the point where the copy is taken"
-                        + " cannot be told here; assign it in a statement of its own");
+                        + " cannot be told here (as a lambda in a call that has overloads, in the arguments of an"
+                        + " anonymous class, or in a statement expression); assign it in a statement of its own");
             }
         }
         return snapshotNames.computeIfAbsent(v.id(), id -> {

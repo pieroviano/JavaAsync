@@ -706,6 +706,7 @@ componentPatternList :
 
 componentPattern :
     pattern
+    | variableModifier* VAR identifier // 'var' is allowed as the type of a component of a record pattern
     ;
 
 lambdaExpression

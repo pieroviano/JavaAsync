@@ -445,6 +445,130 @@ class AsyncDiagnosticsTest {
                 """));
     }
 
+
+    @Test
+    void aKeptTypeThatPicksAnotherOverloadIsNotSupported() {
+        assertEquals(List.of("JA9005 4 x"), codes("""
+                static String f(Object o) { return "object"; }
+                static String f(Comparable<?> c) { return "comparable"; }
+                async CompletableFuture<String> m() {
+                    var x = java.util.List.of(1, "a");
+                    String before = f(x.get(0));
+                    await f();
+                    return before + f(x.get(0));
+                }
+                """));
+    }
+
+    @Test
+    void aKeptTypeUsedAsAnArgumentOrWithADerivedResultIsNotSupported() {
+        assertEquals(List.of("JA9005 2 o"), codes("""
+                async CompletableFuture<String> m() {
+                    var o = new Object() { int f = 7; };
+                    await f();
+                    return "" + id(o).f;
+                }
+                static <T> T id(T t) { return t; }
+                """));
+        assertEquals(List.of("JA9005 2 x"), codes("""
+                async CompletableFuture<String> m() {
+                    var x = java.util.List.of(1, "a");
+                    await f();
+                    return "" + x.get(0).compareTo(null);
+                }
+                """));
+        assertEquals(List.of("JA9005 2 x"), codes("""
+                async CompletableFuture<String> m() {
+                    var x = java.util.List.of(1, "a");
+                    await f();
+                    return "" + count(x);
+                }
+                static int count(java.util.List<? extends Comparable<?>> l) { return l.size(); }
+                """));
+    }
+
+    @Test
+    void aKeptTypeUsedOnlyWhereItMeansTheSameIsSupported() {
+        assertEquals(List.of(), codes("""
+                async CompletableFuture<String> m() {
+                    var o = new Object() { @Override public String toString() { return "o"; } };
+                    var copy = o;
+                    await f();
+                    Object other = o;
+                    return o.toString() + copy + (o instanceof Object) + (o != null) + other;
+                }
+                """));
+    }
+
+    @Test
+    void aLocalClassOfAnotherLambdaIsNotNamedInTheFrameOfTheBodyAround() {
+        assertEquals(List.of(), codes("""
+                static <T> CompletableFuture<T> run(java.util.function.Supplier<CompletableFuture<T>> s) {
+                    return s.get();
+                }
+                async CompletableFuture<String> m() {
+                    var r = await run(async () -> {
+                        class C { }
+                        await f();
+                        return new C();
+                    });
+                    await f();
+                    return "" + r;
+                }
+                """));
+    }
+
+    @Test
+    void aLocalClassThatHidesAnotherTypeOfTheSameNameIsNotSupported() {
+        assertEquals(List.of("JA9004 5 Foo"), codes("""
+                static class Foo { String s() { return "member"; } }
+                async CompletableFuture<String> m() {
+                    String a = new Foo().s();
+                    await f();
+                    class Foo { String s() { return "local"; } }
+                    return a + new Foo().s();
+                }
+                """));
+    }
+
+    @Test
+    void aCaptureOfAVariableThatTheArgumentsOfAnAnonymousClassAssignIsNotSupported() {
+        assertEquals(List.of("JA9007 5 x"), codes("""
+                static class Base { Base(String s) { } }
+                async CompletableFuture<String> m() {
+                    String x;
+                    await f();
+                    String r = String.valueOf(new Base(x = "v") { public String toString() { return "ts " + x; } });
+                    return r;
+                }
+                """).stream().distinct().toList());
+    }
+
+    @Test
+    void aLambdaInACallWithOverloadsAfterAnAssignmentIsNotSupported() {
+        assertEquals(List.of("JA9007 6 x"), codes("""
+                static String run(Runnable r) { return "r"; }
+                static String run(java.util.concurrent.Callable<String> c) { return "c"; }
+                async CompletableFuture<String> m() {
+                    String x;
+                    await f();
+                    return g(x = "v", "") + run(() -> g(x, ""));
+                }
+                """));
+    }
+
+    @Test
+    void anAnonymousClassAsAStatementAfterAnAssignmentIsNotSupported() {
+        assertEquals(List.of("JA9007 5 x"), codes("""
+                static class Base { Base(String s) { } }
+                async CompletableFuture<String> m() {
+                    String x;
+                    await f();
+                    new Base(x = "v") { void go() { g(x, ""); } };
+                    return "";
+                }
+                """));
+    }
     @Test
     void dollarIdentifiersAreReserved() {
         assertEquals(List.of("JA1011 1 $p", "JA1011 2 $x"), codes("""

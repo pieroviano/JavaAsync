@@ -159,6 +159,91 @@ class SourceMapTest {
         assertEquals(17, map.sourceLine(generatedLine(r, "$result.complete($frame.$await0);")));
     }
 
+    private static final String LOCAL_CLASS_SOURCE = """
+            package t;
+            import java.util.concurrent.CompletableFuture;
+
+            public class Case {
+                static CompletableFuture<String> f() { return CompletableFuture.completedFuture("x"); }
+                public async CompletableFuture<String> m() {
+                    class S {
+                        int n;
+                        %s
+                    }
+                    S s = new S();
+                    String r = await f();
+                    return r + s.n;
+                }
+            }
+            """;
+
+    @Test
+    void aMovedLocalClassKeepsItsLines() {
+        CompilationResult r = compile("Case.jasync", LOCAL_CLASS_SOURCE.formatted("int twice() { return n * 2; }"));
+        assertWellFormed(r);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(7, map.sourceLine(generatedLine(r, "class S {")));
+        assertEquals(8, map.sourceLine(generatedLine(r, "int n;")));
+        assertEquals(9, map.sourceLine(generatedLine(r, "int twice() { return n * 2; }")));
+        List<String> generated = lines(r.javaSource().orElseThrow());
+        int frame = generated.indexOf(generated.stream().filter(l -> l.strip().equals("final class $Frame {"))
+                .findFirst().orElseThrow());
+        assertEquals("}", generated.get(frame - 1).strip());
+        assertEquals(10, map.sourceLine(frame));
+    }
+
+    @Test
+    void aMovedLocalClassWithAnAsyncMethodKeepsItsLines() {
+        CompilationResult r = compile("Case.jasync", LOCAL_CLASS_SOURCE.formatted(
+                "async CompletableFuture<String> go() { return await f(); }"));
+        assertWellFormed(r);
+        SourceMap map = r.sourceMap().orElseThrow();
+        List<String> generated = lines(r.javaSource().orElseThrow());
+        int last = -1;
+        for (int i = 0; i < generated.size(); i++) {
+            if (generated.get(i).strip().equals("final class $Frame {")) {
+                last = i + 1; // the frame of m comes after the class, and the frame of go inside it
+            }
+        }
+        assertEquals("}", generated.get(last - 2).strip());
+        assertEquals(10, map.sourceLine(last - 1), "the brace that closes the class is at line 10");
+        assertEquals(7, map.sourceLine(generatedLine(r, "class S {")));
+        assertEquals(8, map.sourceLine(generatedLine(r, "int n;")));
+        for (int g = generatedLine(r, "class S {"); g < last; g++) {
+            int s = map.sourceLine(g);
+            assertTrue(s >= 7 && s <= 10, "generated line " + g + " maps to " + s + ": " + generated.get(g - 1));
+        }
+    }
+
+    @Test
+    void anAsyncMethodOfAnAnonymousClassKeepsItsLines() {
+        CompilationResult r = compile("Case.jasync", """
+                package t;
+                import java.util.concurrent.CompletableFuture;
+                import java.util.function.Supplier;
+
+                public class Case {
+                    static CompletableFuture<String> f() { return CompletableFuture.completedFuture("x"); }
+                    public async CompletableFuture<String> m() {
+                        Supplier<CompletableFuture<String>> s = new Supplier<>() {
+                            @Override
+                            public async CompletableFuture<String> get() {
+                                String a = await f();
+                                return a + "!";
+                            }
+                        };
+                        String after = "done";
+                        return await s.get() + after;
+                    }
+                }
+                """);
+        assertWellFormed(r);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(11, map.sourceLine(generatedLine(r, "$frame$1.a = $frame$1.$await0$1;")));
+        assertEquals(12, map.sourceLine(generatedLine(r, "$result$1.complete($frame$1.a + \"!\");")));
+        assertEquals(15, map.sourceLine(generatedLine(r, "$frame.after = \"done\";")));
+    }
+
     @Test
     void equivalenceScenariosAreFullyMappedAndKeepTheirLines() {
         CompilationResult r = compile("Case.jasync", EquivalenceTest.sourceText());

@@ -46,12 +46,17 @@ public final class SemanticModel {
     private final Map<Integer, Kept> awaitKept;
     private final Map<Long, Kept> expressionKept;
     private final Set<Long> unreachableReceivers;
+    private final Set<Long> overloadedLambdas;
+    private final Set<Integer> shadowedLocalClasses;
 
     SemanticModel(Map<Integer, Optional<String>> awaitTypes, Map<Integer, Variable> declarations,
                   Map<Integer, Variable> references, Map<Long, Optional<String>> expressionTypes, Set<Long> typeNames,
                   Map<Long, Optional<String>> iterableElementTypes, Set<Long> constantNames,
                   Map<Integer, LambdaResult> lambdaResults, Map<Integer, Kept> awaitKept,
-                  Map<Long, Kept> expressionKept, Set<Long> unreachableReceivers) {
+                  Map<Long, Kept> expressionKept, Set<Long> unreachableReceivers,
+                  Set<Long> overloadedLambdas, Set<Integer> shadowedLocalClasses) {
+        this.overloadedLambdas = overloadedLambdas;
+        this.shadowedLocalClasses = shadowedLocalClasses;
         this.awaitKept = awaitKept;
         this.expressionKept = expressionKept;
         this.unreachableReceivers = unreachableReceivers;
@@ -147,6 +152,22 @@ public final class SemanticModel {
     /** Like {@link #isUnreachableReceiver(ParserRuleContext)}, for a variable referenced by this identifier. */
     public boolean isUnreachableReceiver(Token identifier) {
         return unreachableReceivers.contains(range(identifier.getStartIndex(), identifier.getStopIndex() + 1));
+    }
+
+    /**
+     * Whether the lambda is an argument of a method or constructor that has an overload of the same arity: a lambda
+     * in a conditional operand there would no longer count when javac picks the most specific overload.
+     */
+    public boolean isOverloadedArgument(ParserRuleContext lambda) {
+        return overloadedLambdas.contains(range(lambda));
+    }
+
+    /**
+     * Whether a simple name that the local class declared ending at this offset (its closing brace) has is, elsewhere in
+     * the async body, the name of another type: moving the class to the top of the body would change that meaning.
+     */
+    public boolean isShadowingLocalClass(int closingBraceOffset) {
+        return shadowedLocalClasses.contains(closingBraceOffset);
     }
 
     /** For the expression of an enhanced for over an {@code Iterable<E>}: {@code E}. Null for arrays. */

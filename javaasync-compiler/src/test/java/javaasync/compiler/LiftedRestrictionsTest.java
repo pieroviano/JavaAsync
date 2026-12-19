@@ -47,6 +47,10 @@ class LiftedRestrictionsTest {
                     return a + s.get();
                 }
 
+                static <T> CompletableFuture<T> run(Supplier<CompletableFuture<T>> s) {
+                    return s.get();
+                }
+
                 <T> CompletableFuture<T> v(T value) {
                     log.add("v:" + value);
                     return complete(value, null);
@@ -68,6 +72,12 @@ class LiftedRestrictionsTest {
                 record D(double d) { }
 
                 record Box(Object value) { }
+
+                static class Member {
+                    String s() {
+                        return "member";
+                    }
+                }
 
             """;
 
@@ -267,7 +277,52 @@ class LiftedRestrictionsTest {
                 return x.length() + ":" + x.compareTo("abd");
                 """);
 
+        scenario("localClassOfANestedLambdaIsNotNamedInTheFrameAround", """
+                var r = await run(async () -> {
+                    class C {
+                        @Override
+                        public String toString() {
+                            return "C!";
+                        }
+                    }
+                    await v("p");
+                    return new C();
+                });
+                await v(1);
+                return "" + r + (r != null);
+                """);
+        scenario("localClassHidesNothingWhenTheNamesDiffer", """
+                String a = new Member().s();
+                await v(1);
+                class Local {
+                    String s() {
+                        return "local";
+                    }
+                }
+                return a + "," + new Local().s();
+                """);
+
         // JA9006: record pattern variables.
+        scenario("recordPatternWithVarComponents", """
+                Object o = new P("s", 3);
+                if (o instanceof P(var s, var n) && n > 2) {
+                    await v(1);
+                    return s + n;
+                }
+                return "none";
+                """);
+        scenario("recordPatternWithVarComponentsInASwitch", """
+                Object o = new Box(new P("in", 5));
+                switch (o) {
+                    case Box(P(var s, int n)) -> {
+                        await v(1);
+                        return s + n;
+                    }
+                    default -> {
+                        return "other";
+                    }
+                }
+                """);
         scenario("recordPatternVariablesAcrossAwait", """
                 Object o = new P("s", 3);
                 if (o instanceof P(String s, int n) && n > 2) {

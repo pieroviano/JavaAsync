@@ -320,7 +320,7 @@ by name.
   get a suffix (`$frame$1`, `$step$1`) so that they do not collide with those of
   the body around it. The generated lines keep the `.jasync` line of the code they
   come from, for stack traces and breakpoints.
-- **Pattern variables** of `x instanceof T v`, of record patterns (`x instanceof P(String s, int n)`,
+- **Pattern variables** of `x instanceof T v`, of record patterns (`x instanceof P(String s, int n)`, `var` components too,
   nested ones too) and of the patterns of a lowered `switch` become frame fields like other
   locals. A pattern variable of a `switch` that contains no `await` stays a local of that statement, where all of
   its uses are.
@@ -332,7 +332,9 @@ by name.
   class, constants (`K$k`), the parameters of the method or lambda, and, in an async lambda, the
   variables of the body around it (read through the copies of that body). It is not given a name of its own
   that differs from the source: two local classes of one async body with the same name, which the move would
-  put in one scope, are rejected (JA9004). A local class declared in a block without `await` stays where it is.
+  put in one scope, are rejected (JA9004), and so is a local class whose name is also the name of another type that
+  the same body uses (a member class, an import): the move would make the name mean the local class everywhere in
+  the body. A local class declared in a block without `await` stays where it is.
 - **Async methods of local and anonymous classes.** An async method in a class body inside an async body (method,
   lambda or another such method) is generated like an async lambda: as a body of its own, where it appears, with a
   `$Frame` of its own and suffixed names, reading the variables of the body around the class through the
@@ -345,20 +347,29 @@ by name.
   the value is read (`((A & B) $frame.x)`), which makes the generated method suppress the unchecked-cast warning
   that javac gives for a parameterized bound. The value keeps its own class; only the static type seen by the code
   that reads it is the nearest one. A member that only the unwritable type has, and that is not a
-  member of the type it is kept as, cannot be reached: the use is JA9005.
+  member of the type it is kept as, cannot be reached: the use is JA9005. A value kept as a weaker type (with no
+  intersection cast) is used only where that changes nothing: as a statement, in an assignment or initializer that
+  the weaker type fits, in a cast, `instanceof`, comparison with `null` or string concatenation, as the receiver of
+  a member whose result has the same type, or as the argument of a call that has no overload, generic or variable
+  arity method that the weaker type would choose differently. Any other use (an argument of an overloaded or
+  generic method, `id(o).f`, `x.get(0).compareTo(y)` on an inferred element) is JA9005.
 - **Captures after an assignment.** A lambda or anonymous class gets its copy of a frame variable where it is
   created. When the same statement assigns the variable before that point (`(x = f()) == null ? null : () -> x`,
   `call(x = f(), () -> x)`), the copy is a blank `final` local that is declared before the statement and assigned
   in evaluation order: `((x$c = $frame.x) == x$c | true ? LAMBDA : null)`. Where a copy is made by an inner
-  statement of the same text (a block of a switch expression, a rule), that statement declares it.
+  statement of the same text (a block of a switch expression, a rule), that statement declares it. The conditional
+  would change the code, so the copy is not taken this way (JA9007) for a lambda that is an argument of a method or
+  constructor that has an overload of the same arity (it would no longer count when javac picks the most specific
+  one), for an anonymous class that is a statement expression, and for an anonymous class whose own arguments
+  assign the variable (they run after the copy).
 
 Restrictions that remain, each reported rather than miscompiled:
 
 | Restriction | Code |
 |---|---|
-| A local class declared in a block that contains `await` uses only constants, parameters of the method or lambda, and variables of the body around a lambda, not a local variable that the frame keeps (its declaration is moved before the frame, where that variable does not exist yet); and its name is not the name of another local class of the same async body | JA9004 |
-| A member that only the anonymous (or other unwritable) type of a variable or value has, and that the nearest writable type lacks, is not used (`var o = new Object() { int n; }` and then `o.n`), and a type with no writable approximation cannot be kept | JA9005 |
-| A lambda or anonymous class that captures a variable that its statement assigns before, and that is the operand of a cast (`(Supplier<String>) () -> x`) or inside a loop of that statement, where the copy cannot be taken at the point of creation | JA9007 |
+| A local class declared in a block that contains `await` uses only constants, parameters of the method or lambda, and variables of the body around a lambda, not a local variable that the frame keeps (its declaration is moved before the frame, where that variable does not exist yet); and its name is not the name of another local class, or of another type that is used, in the same async body | JA9004 |
+| A member that only the anonymous (or other unwritable) type of a variable or value has, and that the nearest writable type lacks, is not used (`var o = new Object() { int n; }` and then `o.n`), a value kept as a weaker type is not used where that could change an overload or an inferred type (see above), and a type with no writable approximation cannot be kept | JA9005 |
+| A lambda or anonymous class that captures a variable that its statement assigns before, and that is the operand of a cast (`(Supplier<String>) () -> x`), inside a loop of that statement, an argument of an overloaded call, a statement expression, or whose creation arguments assign it, where the copy cannot be taken at the point of creation | JA9007 |
 
 JA9006 is no longer reported for the supported patterns; the code is kept for a pattern variable of a
 `switch` that would be used where it is not in scope after the transformation, which no source reaches.
