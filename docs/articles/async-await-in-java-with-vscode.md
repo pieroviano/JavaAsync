@@ -106,6 +106,28 @@ Writing this with `thenCompose` chains means a recursive helper, and careful tho
 where. Here it is a `for` loop. No thread sleeps during the delay, and no thread is held while the request is in
 flight.
 
+`async` also goes before a lambda. The lambda's target interface must return a `CompletableFuture<T>` or a
+`CompletionStage<T>`, and its body follows the same rules as an async method body:
+
+```java
+Function<URI, CompletableFuture<Integer>> size = async uri -> {
+    String body = await fetchWithRetry(uri);
+    return body.length();
+};
+
+CompletableFuture<String> page = loadUser(id).thenCompose(async user -> render(user, await settingsOf(user)));
+```
+
+`await` also works where Java needs a value right away, such as a switch expression:
+
+```java
+String label = switch (await statusOf(order)) {
+    case SHIPPED -> "on its way";
+    case DELAYED -> "late: " + await reasonFor(order);
+    default -> "processing";
+};
+```
+
 ## What the compiler generates
 
 JavaAsync's output is meant to be read, so it is worth looking at once. Each async method becomes a small state machine
@@ -182,9 +204,9 @@ A few properties fall out of this design:
   so a loop over a thousand cached results doesn't overflow the stack.
 - **Type checking by `javac`.** Before generating anything, JavaAsync type-checks the source with the JDK's own
   compiler. Errors are reported at `.jasync` positions, not in generated code.
-- **Errors instead of miscompilation.** Constructs the current version cannot transform yet are rejected with a
-  diagnostic code rather than translated incorrectly. These are `await` inside switch *expressions* or `assert`, and
-  async lambdas.
+- **Errors instead of miscompilation.** Where the current version cannot transform code without changing its
+  meaning, it rejects the code with a diagnostic code. For example, a local class that uses a variable kept across
+  an `await` is JA9004.
 
 ## The VS Code experience
 
@@ -199,9 +221,9 @@ A transpiler is only pleasant if the editor understands its language. The JavaAs
 
 What that gives you day to day:
 
-- **Errors while typing**, including the async-specific ones. For example, `await` inside a lambda is reported as
-  JA1009, and a `synchronized` async method as JA1006, since its lock would be released at the first `await`. Each
-  code links to its explanation.
+- **Errors while typing**, including the async-specific ones. For example, `await` inside an ordinary lambda, one not
+  marked `async`, is reported as JA1009. A `synchronized` async method is JA1006, since its lock would be released
+  at the first `await`. Each code links to its explanation.
 - **Hover on `await`** shows the transformation of types, for example `CompletableFuture<String> → String`.
   Completion, signature help, outline, rename of locals and semantic highlighting work as in Java.
 - **Navigation in both directions.**
@@ -314,7 +336,9 @@ To be fair, async isn't free:
   whichever thread is running the method. Submit them to your own executor and await the result.
 - **Where the code continues matters.** JavaAsync never switches executors behind your back. After an `await`, the
   method continues on the thread that completed the stage. That is efficient and predictable once understood, but it
-  can surprise someone used to UI frameworks that resume on the original thread.
+  can surprise someone used to UI frameworks that resume on the original thread. When the code after an `await` must
+  run on a particular executor, say so: `String data = await fetch() on uiExecutor;` always continues as a task on
+  `uiExecutor`, even when the stage was already complete.
 - **Cancellation is cooperative.** Cancelling the returned future completes it, but doesn't interrupt the method
   body, just as cancelling a `CompletableFuture` doesn't interrupt the task behind it. Pass a cancellation signal and
   check or await it.
@@ -335,15 +359,18 @@ A reasonable rule of thumb:
 
 JavaAsync is young and says so:
 
-- **Version 0.2.0** is the second release of the compiler.
-- **The editor and build integration** are in the development line: the VS Code extension, the Maven and Gradle
-  plugins, and source-level debugging.
-- **Not supported yet:**
+- **Version 0.3.0** is in development:
+  - the VS Code extension, the Maven and Gradle plugins, and source-level debugging;
   - async lambdas;
-  - `await` inside switch expressions;
-  - executor-switching continuations.
-
-  Each of these is rejected with a clear error, never miscompiled.
+  - `await` in switch expressions, `yield` and `assert`, and in pattern switches;
+  - `await … on executor`;
+  - `CompletionStage<T>` as a return type;
+  - async methods in local and anonymous classes.
+- **Not supported yet:**
+  - asynchronous streams;
+  - stopping the method body when its future is cancelled;
+  - a few rare combinations of local classes, captures and types that can't be written in source. These are
+    rejected with a clear error, never miscompiled.
 
 The design choices are deliberately conservative:
 

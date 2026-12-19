@@ -19,17 +19,22 @@ generated code for the [first example](examples/milestone1/Example.jasync) is in
 
 ## Status
 
-Version 0.1.0, the first release. See the
+Version 0.3.0 is in development; 0.1.0 is the latest release. See the
 [language specification](docs/language-spec.md) and the [interop guide](docs/interop.md).
 
 | Works | Not yet |
 |---|---|
-| `await` in any expression, preserving Java's evaluation order, and in `if`, loops, `switch` statements, labeled blocks, `try`/`catch`/`finally` and try-with-resources | record-pattern variables used across `await` |
-| Type checking through `javac`, with errors reported at `.jasync` positions | Async lambdas |
-| Awaiting any `CompletionStage`; async methods in classes, interfaces, enums and records; generic and static methods | Interrupting the method body when its future is cancelled ([why](docs/interop.md#cancellation)) |
-| Files without async methods are copied unchanged, byte for byte | A Maven or Gradle plugin |
+| `await` in any expression, preserving Java's evaluation order, and in `if`, loops, `switch` statements and expressions (also with patterns and `case null`), `yield`, `assert`, labeled blocks, `try`/`catch`/`finally` and try-with-resources | Asynchronous streams |
+| Async lambdas (`async x -> ...`), and async methods in local and anonymous classes | Interrupting the method body when its future is cancelled ([why](docs/interop.md#cancellation)) |
+| `await e on executor`, which resumes the method on that executor | A virtual-thread backend |
+| `CompletableFuture<T>` or `CompletionStage<T>` as the return type | |
+| Type checking through `javac`, with errors reported at `.jasync` positions | |
+| Awaiting any `CompletionStage`; async methods in classes, interfaces, enums and records; generic and static methods | |
+| Files without async methods are copied unchanged, byte for byte | |
+| A Maven plugin, a Gradle plugin and a VS Code extension, with breakpoints in `.jasync` files ([guide](docs/vscode.md)) | |
 
-Unsupported constructs are reported as errors (`JA9004`–`JA9007`; see
+The few constructs that cannot be transformed without changing their meaning are reported as errors (`JA9004`,
+`JA9005` and `JA9007`; see
 [the specification, section 11](docs/language-spec.md#11-current-implementation-state-machines)).
 They are never miscompiled.
 

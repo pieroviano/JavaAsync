@@ -218,10 +218,11 @@ options that were considered for later versions.
   since Java 8, plus whatever the input itself uses. It needs no JavaAsync
   runtime library.
 
-## 9. Not in the first release
+## 9. Not in this version
 
 Asynchronous streams, other types than `CompletableFuture<T>` and
-`CompletionStage<T>` as the declared return type, cancellation tokens, and a virtual-thread backend.
+`CompletionStage<T>` as the declared return type, stopping the body when the
+returned future is cancelled (section 7), and a virtual-thread backend.
 Continuations that switch executors are written with `await e on x`
 (section 5).
 
