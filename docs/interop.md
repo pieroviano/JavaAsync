@@ -77,6 +77,14 @@ complete. Failures:
   exception, so `catch` and `finally` run and the future completes.
 - If the stage fails, the original exception is rethrown, as for a plain `await`.
 
+An executor that runs tasks on the calling thread (`Runnable::run`, a caller-runs
+policy) is allowed, but the continuation then runs nested inside the awaited
+stage's callback: a loop of many such awaits grows the stack. Use an executor
+that queues the task for loops.
+
+A prefix operator before the await takes no `on` clause: write
+`-(await f() on x)`, not `-await f() on x` (JA1012).
+
 To run a computation on a particular executor, submit that code to it and await
 the result:
 

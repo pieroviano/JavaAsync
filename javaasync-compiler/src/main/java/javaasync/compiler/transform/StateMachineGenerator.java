@@ -1511,6 +1511,7 @@ public final class StateMachineGenerator {
         if (executor != null) {
             line("java.util.concurrent.Executor $executor = " + executor + ";");
             gen("java.util.Objects.requireNonNull($executor, \"the executor of 'await ... on'\");");
+            gen("java.util.concurrent.atomic.AtomicBoolean $gate = new java.util.concurrent.atomic.AtomicBoolean();");
             gen("$frame.$state = " + resume + "; // await on an executor, line " + at.getLine());
             gen("$stage.whenComplete(($v, $e) -> {\n"
                     + INDENT + result + " = $v;\n"
@@ -1519,9 +1520,14 @@ public final class StateMachineGenerator {
                     + INDENT + INDENT + "$executor.execute($frame.$step);\n"
                     + INDENT + "} catch (java.lang.Throwable $rejected) {\n"
                     + INDENT + INDENT + "$frame.$error = $rejected;\n"
-                    + INDENT + INDENT + "$frame.$step.run();\n"
+                    + INDENT + INDENT + "if (!$gate.compareAndSet(false, true)) {\n"
+                    + INDENT + INDENT + INDENT + "$frame.$step.run();\n"
+                    + INDENT + INDENT + "}\n"
                     + INDENT + "}\n"
                     + "});");
+            gen("if (!$gate.compareAndSet(false, true)) {\n"
+                    + INDENT + "continue $machine; // rejected while registering: run the next state now\n"
+                    + "}");
             gen("return; // suspended: the executor runs the next state");
         } else {
             gen("java.util.concurrent.atomic.AtomicBoolean $gate = new java.util.concurrent.atomic.AtomicBoolean();");

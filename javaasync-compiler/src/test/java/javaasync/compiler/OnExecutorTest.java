@@ -369,6 +369,69 @@ class OnExecutorTest {
     }
 
     @Test
+    void rejectionsInALoopRunInConstantStackDepth() throws Exception {
+        Object s = Transpile.load("t.Loop", """
+                package t;
+
+                import java.util.concurrent.CompletableFuture;
+                import java.util.concurrent.Executor;
+                import java.util.concurrent.RejectedExecutionException;
+
+                public class Loop {
+                    public async CompletableFuture<Integer> m(Executor ex, int n) {
+                        int rejected = 0;
+                        for (int i = 0; i < n; i++) {
+                            try {
+                                await CompletableFuture.completedFuture(1) on ex;
+                            } catch (RejectedExecutionException e) {
+                                rejected++;
+                            }
+                        }
+                        return rejected;
+                    }
+                }
+                """).getConstructor().newInstance();
+        java.util.concurrent.Executor rejecting = r -> {
+            throw new java.util.concurrent.RejectedExecutionException();
+        };
+
+        java.lang.reflect.Method m = s.getClass().getMethod("m", java.util.concurrent.Executor.class, int.class);
+        @SuppressWarnings("unchecked")
+        CompletableFuture<Integer> r = (CompletableFuture<Integer>) m.invoke(s, rejecting, 100_000);
+
+        assertEquals(100_000, r.get(60, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void queuedExecutorRunsALoopInConstantStackDepth() throws Exception {
+        Object s = Transpile.load("t.Queued", """
+                package t;
+
+                import java.util.concurrent.CompletableFuture;
+                import java.util.concurrent.Executor;
+
+                public class Queued {
+                    public async CompletableFuture<Integer> m(Executor ex, int n) {
+                        int sum = 0;
+                        for (int i = 0; i < n; i++) {
+                            sum += await CompletableFuture.completedFuture(1) on ex;
+                        }
+                        return sum;
+                    }
+                }
+                """).getConstructor().newInstance();
+        ExecutorService single = Executors.newSingleThreadExecutor();
+        try {
+            java.lang.reflect.Method m = s.getClass().getMethod("m", java.util.concurrent.Executor.class, int.class);
+            @SuppressWarnings("unchecked")
+            CompletableFuture<Integer> r = (CompletableFuture<Integer>) m.invoke(s, single, 100_000);
+            assertEquals(100_000, r.get(60, TimeUnit.SECONDS));
+        } finally {
+            single.shutdownNow();
+        }
+    }
+
+    @Test
     void nullExecutorThrowsBeforeRegistering() throws Exception {
         Object s = threads();
         CompletableFuture<String> never = new CompletableFuture<>();
@@ -397,7 +460,7 @@ class OnExecutorTest {
     }
 
     @Test
-    void generatedCodeNeverTakesTheGateShortcut() {
+    void generatedCodeUsesTheGateOnlyWhenTheExecutorRejects() {
         String java = Transpile.toJava(Map.of("T.jasync", """
                 import java.util.concurrent.CompletableFuture;
                 import java.util.concurrent.Executor;
@@ -410,6 +473,8 @@ class OnExecutorTest {
                 """)).values().iterator().next();
 
         assertTrue(java.contains("$executor.execute($frame.$step)"));
-        assertFalse(java.contains("$gate"));
+        int rejection = java.indexOf("catch (java.lang.Throwable $rejected)");
+        assertTrue(rejection > 0);
+        assertTrue(java.indexOf("$gate.compareAndSet") > rejection, "the success path must not use the gate");
     }
 }

@@ -90,6 +90,25 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
+    void onAfterAPrefixOperatorOnAwaitNeedsParentheses() {
+        assertEquals(List.of("JA1012 2 on"), codes("""
+                async CompletableFuture<Integer> m(java.util.concurrent.Executor ex) {
+                    return -await CompletableFuture.completedFuture(1) on ex;
+                }
+                """));
+        assertTrue(compile("""
+                async CompletableFuture<Integer> m(java.util.concurrent.Executor ex) {
+                    return -await CompletableFuture.completedFuture(1) on ex;
+                }
+                """).get(0).message().contains("parenthesize"));
+        assertEquals(List.of(), codes("""
+                async CompletableFuture<Integer> m(java.util.concurrent.Executor ex) {
+                    return -(await CompletableFuture.completedFuture(1) on ex);
+                }
+                """));
+    }
+
+    @Test
     void awaitOnInsideALambdaIsStillReported() {
         assertEquals(List.of("JA1009 2 await"), codes("""
                 async CompletableFuture<Void> m(java.util.concurrent.Executor ex) {

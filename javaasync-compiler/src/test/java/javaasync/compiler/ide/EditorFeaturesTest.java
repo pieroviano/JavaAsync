@@ -218,6 +218,25 @@ class EditorFeaturesTest {
         assertTrue(workspace.analyze(URI).awaitAt(m.text().indexOf("greet")).isEmpty());
     }
 
+    @Test
+    void onClauseIsAKeywordTokenAndHoversAsTheAwait() {
+        Marked m = open(hello("        java.util.concurrent.Executor ex = Runnable::run;\n"
+                + "        String again = await load(name) |on ex;"));
+        Analysis a = workspace.analyze(URI);
+        assertTrue(a.semanticTokens().stream().anyMatch(t -> t.type().equals("keyword")
+                && t.range().start() == m.offset() && t.range().end() == m.offset() + 2));
+        AwaitInfo info = a.awaitAt(m.offset()).orElseThrow();
+        assertEquals("java.lang.String", info.resultType());
+    }
+
+    @Test
+    void completionAfterOnOffersTheExecutorLocal() {
+        Marked m = open(hello("        java.util.concurrent.Executor ex = Runnable::run;\n"
+                + "        String again = await load(name) on e|;"));
+        Completions c = workspace.complete(URI, m.offset()).orElseThrow();
+        assertTrue(names(c).contains("ex"), names(c).toString());
+    }
+
     // --- references
 
     @Test

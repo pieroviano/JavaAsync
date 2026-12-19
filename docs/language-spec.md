@@ -42,7 +42,9 @@ public async CompletableFuture<String> getDataAsync() {
   - `on` is a keyword only between the operand of an `await` and its executor.
     Everywhere else it is an identifier, so variables, fields and methods named
     `on` keep working. Using `on` after an expression that is not an `await`
-    operand is JA1012.
+    operand is JA1012. A prefix operator before the await does not take the
+    clause: `-await f() on x` is JA1012 (`on` would apply to `-await f()`);
+    write `-(await f() on x)`. A cast works: `(T) await f() on x`.
 - Types named `async` or `await` are not supported.
 
 ## 3. Async methods (enforced)
@@ -107,6 +109,11 @@ normally without returning; violations are reported as JA0002.
     and is thrown on the executor's thread.
 - Loops whose awaits complete immediately must run in constant stack depth: the
   state machine iterates rather than recursing on completed stages.
+  This holds for `await ... on x` when `x` queues the task (a thread pool) and when
+  `x.execute` throws. An executor that runs the task on the calling thread
+  (`Runnable::run`, caller-runs policies) runs the continuation inside the
+  completing callback, so a loop of such awaits grows the stack with each
+  iteration and can overflow.
 - The returned future completes exactly once.
 
 ## 6. Exceptions

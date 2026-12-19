@@ -224,8 +224,12 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
     public void enterAwaitOnExpression(JavaAsyncParser.AwaitOnExpressionContext ctx) {
         if (!(ctx.expression(0) instanceof JavaAsyncParser.AwaitExpressionContext)
                 || !JavaAsyncParserBase.isInAsyncMethodBody(ctx)) {
-            error(DiagnosticCode.ON_WITHOUT_AWAIT, ctx.ON().getSymbol(),
-                    "'on' is only valid directly after the operand of an 'await', to name the executor to resume on");
+            boolean prefixed = ctx.expression(0) instanceof JavaAsyncParser.UnaryOperatorExpressionContext u
+                    && u.expression() instanceof JavaAsyncParser.AwaitExpressionContext;
+            error(DiagnosticCode.ON_WITHOUT_AWAIT, ctx.ON().getSymbol(), prefixed
+                    ? "'on' after a prefix operator applies to the whole operator expression: parenthesize the await,"
+                            + " for example -(await e on x)"
+                    : "'on' is only valid directly after the operand of an 'await', to name the executor to resume on");
         }
     }
 

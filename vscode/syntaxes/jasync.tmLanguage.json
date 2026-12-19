@@ -22,7 +22,7 @@
     },
     "await-on-clause": {
       "comment": "await e on x: await and on are keywords; the operand between them keeps the Java highlighting",
-      "match": "(?<![\\w$.])(await)(?![\\w$])((?:[^;\"'/{}]|\"[^\"]*\"|'[^']*')*?)\\s(on)(?![\\w$])(?=\\s+[\\w$(\"'!~+\\-\\[{@])",
+      "match": "(?<![\\w$.])(await)(?![\\w$])((?:[^;\"'/{}(),]|\"[^\"]*\"|'[^']*'|\\((?:[^()\"']|\"[^\"]*\"|'[^']*'|\\((?:[^()\"']|\"[^\"]*\"|'[^']*')*\\))*\\))*?)\\s(on)(?![\\w$])(?=\\s+[\\w$(\"'!~+\\-\\[{@])",
       "captures": {
         "1": { "name": "keyword.control.await.jasync" },
         "2": { "patterns": [{ "include": "$self" }] },
