@@ -24,10 +24,12 @@ public async CompletableFuture<String> getDataAsync() {
 
 - `async` is a method modifier. It may appear in any order among the other
   modifiers, on class, enum, record and interface methods (generic or not).
-- `async(cancellable)` is the same modifier with an option: the method stops at the first await after its own
-  future was cancelled (section 7). `cancellable` is the only word allowed in the parentheses (JA1014), and
-  a lambda does not take it (JA1015). In a lambda, `async (cancellable) -> ...` is still an async lambda with a
-  parameter named `cancellable`.
+- `async(cancellable)` is the same modifier with an option: the method, or the lambda, stops at the first await after
+  its own future was cancelled (section 7). `cancellable` is the only word allowed in the parentheses (JA1014). On a
+  lambda the option comes before the lambda's own parameter list, which always follows the `)`:
+  `async(cancellable) x -> ...`, `async(cancellable) (a, b) -> ...`, `async(cancellable) () -> ...`,
+  `async(cancellable) (String s) -> ...`. `async (cancellable) -> body`, with `->` right after the parentheses, is
+  still a plain async lambda with one parameter named `cancellable`.
 - `await e` is a unary prefix operator with the precedence of the other unary
   operators: `await a.b()` is `await (a.b())`, and `await f() + 1` is
   `(await f()) + 1`.
@@ -67,7 +69,6 @@ public async CompletableFuture<String> getDataAsync() {
 | `async` only on method declarations (not types, fields, constructors, local classes) | JA1001 |
 | `async` at most once | JA1002 |
 | `async(...)` has the word `cancellable` and nothing else (section 7) | JA1014 |
-| `async(cancellable)` is not on a lambda | JA1015 |
 | The method has a body (not `abstract`, `native`, or an interface method without `default`/`static` body) | JA1003 |
 | The return type is `CompletableFuture<T>` or `CompletionStage<T>` (simple or `java.util.concurrent.` qualified name), or `Flow.Publisher<T>` (section 4c), with a non-wildcard `T`; arrays, raw types, `void` and other types, including subclasses of `CompletableFuture` and other future types, are rejected | JA1004 |
 | No `throws` clause: exceptions are reported through the returned future (section 6) | JA1005 |
@@ -141,6 +142,22 @@ Supplier<CompletableFuture<Void>> job = async () -> {
   block (JA1010) or in an ordinary lambda inside it (JA1009); identifiers that start
   with `$` are reserved (JA1011). An expression body `async () -> e` means
   `async () -> { return e; }`.
+- **Cancellable.** `async(cancellable) x -> ...` is an async lambda that stops when its own future is cancelled, as a
+  cancellable method does (section 7). `async (cancellable) -> ...` is a lambda with a parameter named
+  `cancellable`, not the option: the option is always followed by the lambda's parameters. Each call has its own
+  future, so cancelling one call leaves the others alone, and a cancellable lambda in a cancellable method is
+  independent of the method.
+
+```java
+Function<List<String>, CompletableFuture<Integer>> fetchAll = async(cancellable) keys -> {
+    int total = 0;
+    for (String key : keys) {
+        total += (await fetch(key)).length();
+    }
+    return total;
+};
+```
+
 - **Void.** With `T` = `Void` the body may `return;` or reach its end, and
   completes the future with `null`. A body that returns no value and does not end
   with `throw` is checked against `CompletableFuture<Void>`: if the target's `T` is
@@ -300,7 +317,7 @@ the body at its `yield return`, running `finally` blocks.
 - **Inside the body.** The rules of section 4c apply: `yield return e;` emits an item (`e` must be assignable to `T`,
   JA0002 otherwise), `return;` ends the stream, `return e;` is JA1007. `await`, `for (await ...)` and the other
   statements work as in an async lambda. `yield return` in an ordinary lambda or a class inside the body is JA1017,
-  and `async(cancellable)` stays JA1015 (the subscription's `cancel()` is the way to stop a stream).
+  and `async(cancellable)` is JA1018, as on a stream method (the subscription's `cancel()` is the way to stop a stream).
 - **The item type `T`** is the one of the target type, as `javac` attributed it, not a type that `javac` would
   infer from the items. Where the target is a generic method's parameter (`<R> make(Supplier<Flow.Publisher<R>>)`), `R` comes
   from the call, as for any lambda; with nothing else to infer it from, it is `Object`.
@@ -398,8 +415,13 @@ public async(cancellable) CompletableFuture<Report> build(List<Part> parts) { ..
   method's own future reaches the caller only at the first suspension, so a cancellation
   takes effect at the first await that follows it.
 - A cancellation after the future completed has no effect, as for any `CompletableFuture`.
+- **On a lambda.** `async(cancellable) x -> ...` (section 4a) has the same behavior, applied to the future that this
+  call of the lambda returned: each call has its own future, so cancelling one does not affect another, and a
+  cancellable lambda in a cancellable method has its own future, separate from the method's. A plain async lambda is
+  not changed, also inside a cancellable method. `async (cancellable) -> ...` is a lambda with a parameter named
+  `cancellable`, and not cancellable.
 - A stream, a method or a lambda that returns a `Flow.Publisher`, does not take the option: the subscription's
-  `cancel()` stops it (JA1018 for a method, JA1015 for a lambda).
+  `cancel()` stops it (JA1018, for a method and for a lambda).
 - Generated code: the state that resumes after an await first tests
   `$result.isCancelled()`. A plain `async` method has no such test, so its generated code
   is unchanged.
@@ -414,8 +436,7 @@ public async(cancellable) CompletableFuture<Report> build(List<Part> parts) { ..
 
 ## 9. Not in this version
 
-Other return types than `CompletableFuture<T>`, `CompletionStage<T>` and `Flow.Publisher<T>`, `async(cancellable)` on
-lambdas, and a virtual-thread backend. Consuming a stream is `for (await T x : source)` (section 4b),
+Other return types than `CompletableFuture<T>`, `CompletionStage<T>` and `Flow.Publisher<T>`, and a virtual-thread backend. Consuming a stream is `for (await T x : source)` (section 4b),
 producing one is `yield return` (section 4c).
 Continuations that switch executors are written with `await e on x`
 (section 5).
@@ -645,5 +666,5 @@ for them, as in Java.
 | JA0001 | Syntax error |
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
-| JA1001–JA1019 | Async/await rules, sections 3–4d (JA1019: an async lambda with an expression body whose target returns a `Flow.Publisher`; JA1018: `async(cancellable)` on a method that returns a `Flow.Publisher`; JA1017: `yield return` outside the body of a method that returns a `Flow.Publisher`; JA1016: the source of `for (await ...)` is not a `Flow.Publisher`; JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>`, `CompletionStage<T>` or `Flow.Publisher<T>` (`Flow.Publisher<T>` only, for a lambda with a `yield return`); JA1014: a word other than `cancellable` in `async(...)`; JA1015: `async(cancellable)` on a lambda) |
+| JA1001–JA1019 | Async/await rules, sections 3–4d (JA1019: an async lambda with an expression body whose target returns a `Flow.Publisher`; JA1018: `async(cancellable)` on a method that returns a `Flow.Publisher`; JA1017: `yield return` outside the body of a method that returns a `Flow.Publisher`; JA1016: the source of `for (await ...)` is not a `Flow.Publisher`; JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>`, `CompletionStage<T>` or `Flow.Publisher<T>` (`Flow.Publisher<T>` only, for a lambda with a `yield return`); JA1014: a word other than `cancellable` in `async(...)`; JA1015 is retired: `async(cancellable)` is accepted on a lambda; JA1018 is also `async(cancellable)` on a lambda whose target returns a `Flow.Publisher`) |
 | JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired; JA9006 and JA9007 are not reported for any supported source) |

@@ -213,7 +213,7 @@ Function<Flow.Publisher<Order>, Flow.Publisher<Invoice>> overdue = async orders 
   subscriber lambda as a stream method does; it needs no library.
 - The parameters of the lambda cannot be assigned inside the body (`javac`: "effectively final"). Copy one to a
   local variable.
-- `async(cancellable)` is not accepted on a lambda that produces a stream.
+- `async(cancellable)` is JA1018 on a lambda that produces a stream.
 
 ## Callbacks written as classes
 
@@ -268,8 +268,15 @@ would continue at once, after the method's own future was cancelled throws `Canc
 - The awaited stage is not cancelled, because other callers may share it (option C below).
 - Code between two awaits is never interrupted. A loop that does not await is not stopped.
 - Cancelling after the future completed has no effect.
-- Async lambdas do not take the option, and neither does a stream (a method or lambda that returns a `Flow.Publisher`: the
-  subscription's `cancel()` stops it); the only word allowed in the parentheses is `cancellable`.
+- A stream does not take the option (a method or lambda that returns a `Flow.Publisher`: the subscription's
+  `cancel()` stops it); the only word allowed in the parentheses is `cancellable`.
+
+An async lambda takes the option before its own parameters: `async(cancellable) x -> ...`,
+`async(cancellable) (a, b) -> ...`, `async(cancellable) () -> ...`, `async(cancellable) (String s) -> ...`. It
+stops at the first `await` after the future that this call returned was cancelled. Every call has its own future, so
+cancelling one call does not affect another, and a cancellable lambda inside a cancellable method is independent of
+the method. `async (cancellable) -> ...` is a lambda with one parameter named `cancellable`. The
+`CancellableLambdas` example under `examples/features` shows it.
 
 ### Investigation: cancellation tokens
 
