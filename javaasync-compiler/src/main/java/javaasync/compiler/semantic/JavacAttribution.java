@@ -423,6 +423,12 @@ public final class JavacAttribution {
         private final Set<Long> typeNames = new HashSet<>();
         private final Map<Long, Optional<String>> iterableElementTypes = new HashMap<>();
         private final Set<Long> constantNames = new HashSet<>();
+        private final Map<Integer, SemanticModel.Kept> awaitKept = new HashMap<>();
+        private final Map<Long, SemanticModel.Kept> expressionKept = new HashMap<>();
+        private final Set<Long> unreachableReceivers = new HashSet<>();
+        /** The derived offsets of the body of the async method being scanned. */
+        private int bodyStart = -1;
+        private int bodyEnd = -1;
         /** The body of the async method being scanned, where the generated fields and temporaries are declared. */
         private Scope scope;
         private final Map<TypeElement, Boolean> accessible = new HashMap<>();
@@ -450,7 +456,8 @@ public final class JavacAttribution {
             inAsync.push(false);
             scan(cu, null);
             return new SemanticModel(awaitTypes, declarations, references, expressionTypes, typeNames,
-                    iterableElementTypes, constantNames, lambdaResults);
+                    iterableElementTypes, constantNames, lambdaResults, awaitKept, expressionKept,
+                    unreachableReceivers);
         }
 
         private boolean active() {
@@ -463,6 +470,8 @@ public final class JavacAttribution {
             boolean async = method.getBody() != null && containsAsyncBody(method);
             if (async && !active()) {
                 scope = trees.getScope(new TreePath(getCurrentPath(), method.getBody()));
+                bodyStart = (int) positions.getStartPosition(cu, method.getBody());
+                bodyEnd = (int) positions.getEndPosition(cu, method.getBody());
                 accessible.clear();
             }
             inAsync.push(active() || async);
@@ -478,6 +487,8 @@ public final class JavacAttribution {
             AsyncMethod async = asyncLambdas.get((int) positions.getStartPosition(cu, lambda));
             if (async != null && !active()) {
                 scope = trees.getScope(new TreePath(getCurrentPath(), lambda.getBody()));
+                bodyStart = (int) positions.getStartPosition(cu, lambda.getBody());
+                bodyEnd = (int) positions.getEndPosition(cu, lambda.getBody());
                 accessible.clear();
             }
             if (async != null) {
@@ -525,7 +536,14 @@ public final class JavacAttribution {
         public Void scan(Tree tree, Void unused) {
             if (tree instanceof ExpressionTree && active() && getCurrentPath() != null) {
                 TypeMirror type = trees.getTypeMirror(new TreePath(getCurrentPath(), tree));
-                expressionTypes.put(range(tree), type == null ? Optional.empty() : print(type));
+                Optional<String> printed = type == null ? Optional.empty() : print(type);
+                expressionTypes.put(range(tree), printed);
+                if (type != null && printed.isEmpty()) {
+                    SemanticModel.Kept kept = kept(type);
+                    if (kept != null) {
+                        expressionKept.put(range(tree), kept);
+                    }
+                }
             }
             return super.scan(tree, unused);
         }
@@ -569,6 +587,14 @@ public final class JavacAttribution {
                 } else if (isConstant(element)) {
                     constantNames.add(range(select));
                 }
+                if (element != null && (element.getKind().isField() || element.getKind() == ElementKind.METHOD)
+                        && !element.getModifiers().contains(Modifier.STATIC)) {
+                    TypeMirror receiver = trees.getTypeMirror(new TreePath(getCurrentPath(), select.getExpression()));
+                    if (receiver != null && receiver.getKind() != TypeKind.ERROR && print(receiver).isEmpty()
+                            && !isReachable(element, receiver)) {
+                        unreachableReceivers.add(range(select.getExpression()));
+                    }
+                }
             }
             return super.visitMemberSelect(select, unused);
         }
@@ -579,7 +605,15 @@ public final class JavacAttribution {
             if (method != null && method.getSimpleName().contentEquals("await")
                     && method.getEnclosingElement() instanceof TypeElement owner
                     && owner.getQualifiedName().contentEquals(Desugarer.HELPER_CLASS)) {
-                awaitTypes.put(original(invocation), print(trees.getTypeMirror(getCurrentPath())));
+                TypeMirror result = trees.getTypeMirror(getCurrentPath());
+                Optional<String> printed = print(result);
+                awaitTypes.put(original(invocation), printed);
+                if (printed.isEmpty()) {
+                    SemanticModel.Kept kept = kept(result);
+                    if (kept != null) {
+                        awaitKept.put(original(invocation), kept);
+                    }
+                }
             }
             return super.visitMethodInvocation(invocation, unused);
         }
@@ -601,8 +635,10 @@ public final class JavacAttribution {
                 return existing;
             }
             int id = existing != null ? existing.id() : variables.size();
+            Optional<String> printed = printVariableType(element.asType());
             SemanticModel.Variable v = new SemanticModel.Variable(id, element.getSimpleName().toString(),
-                    printVariableType(element.asType()), element.getKind(), declarationOffset, isConstant(element));
+                    printed, element.getKind(), declarationOffset, isConstant(element),
+                    printed.isEmpty() ? kept(variableMirror(element.asType())) : null);
             variables.put(element, v);
             return v;
         }
@@ -651,7 +687,170 @@ public final class JavacAttribution {
         }
 
         private Optional<String> print(TypeMirror type) {
-            return TypePrinter.print(type, this::isAccessible);
+            return TypePrinter.print(type, this::isAccessible, this::isNameableLocal);
+        }
+
+        /** The type a multi-catch parameter is kept as, as {@link #printVariableType} prints it. */
+        private TypeMirror variableMirror(TypeMirror type) {
+            if (type.getKind() != TypeKind.UNION) {
+                return type;
+            }
+            List<? extends TypeMirror> alternatives = ((UnionType) type).getAlternatives();
+            TypeMirror candidate = alternatives.get(0);
+            while (!allSubtypes(alternatives, candidate)) {
+                candidate = types.directSupertypes(candidate).get(0);
+            }
+            return candidate;
+        }
+
+        /** Whether a local class is declared in the body being scanned, where its simple name is in scope. */
+        private boolean isNameableLocal(TypeElement type) {
+            if (bodyStart < 0) {
+                return false;
+            }
+            com.sun.source.tree.Tree declaration = trees.getTree(type);
+            if (declaration == null) {
+                return false;
+            }
+            long start = positions.getStartPosition(cu, declaration);
+            return start >= bodyStart && start < bodyEnd;
+        }
+
+        /**
+         * How to keep a value of a type that cannot be written: as the nearest type that can (for an intersection
+         * type, its first bound), cast back to the intersection where it is read. Null if there is no such type.
+         */
+        private SemanticModel.Kept kept(TypeMirror type) {
+            TypeMirror nearest = nearest(type, 0);
+            Optional<String> printed = nearest == null ? Optional.empty() : print(nearest);
+            if (printed.isEmpty()) {
+                return null;
+            }
+            String cast = null;
+            TypeMirror t = type;
+            while (t instanceof TypeVariable v && v.toString().startsWith("capture#")) {
+                t = v.getUpperBound();
+            }
+            if (t instanceof IntersectionType i) {
+                List<String> bounds = new ArrayList<>();
+                for (TypeMirror b : i.getBounds()) {
+                    Optional<String> bound = print(b);
+                    if (bound.isEmpty()) {
+                        bounds = null;
+                        break;
+                    }
+                    bounds.add(bound.get());
+                }
+                cast = bounds == null ? null : String.join(" & ", bounds);
+            }
+            return new SemanticModel.Kept(printed.get(), cast);
+        }
+
+        /** The nearest type that can be written: the type itself, or its first bound or nearest supertype. */
+        private TypeMirror nearest(TypeMirror type, int depth) {
+            if (depth > 8) {
+                return null;
+            }
+            if (print(type).isPresent()) {
+                return type;
+            }
+            switch (type.getKind()) {
+                case ARRAY: {
+                    TypeMirror component = nearest(((javax.lang.model.type.ArrayType) type).getComponentType(), depth + 1);
+                    return component == null ? null : types.getArrayType(component);
+                }
+                case INTERSECTION:
+                    return nearest(((IntersectionType) type).getBounds().get(0), depth + 1);
+                case TYPEVAR:
+                    return nearest(((TypeVariable) type).getUpperBound(), depth + 1);
+                case DECLARED:
+                    return nearestDeclared((DeclaredType) type, depth);
+                default:
+                    return null;
+            }
+        }
+
+        private TypeMirror nearestDeclared(DeclaredType type, int depth) {
+            TypeElement element = (TypeElement) type.asElement();
+            boolean writable = switch (element.getNestingKind()) {
+                case ANONYMOUS -> false;
+                case LOCAL -> isNameableLocal(element);
+                default -> isAccessible(element);
+            };
+            if (!writable) {
+                // Its members are those of the nearest supertype that can be written, or of Object.
+                for (TypeMirror s : types.directSupertypes(type)) {
+                    if (s instanceof DeclaredType d && ((TypeElement) d.asElement()).getQualifiedName()
+                            .contentEquals("java.lang.Object")) {
+                        continue;
+                    }
+                    TypeMirror near = nearest(s, depth + 1);
+                    if (near != null) {
+                        return near;
+                    }
+                }
+                return elements.getTypeElement("java.lang.Object").asType();
+            }
+            if (type.getEnclosingType().getKind() == TypeKind.DECLARED
+                    && !((DeclaredType) type.getEnclosingType()).getTypeArguments().isEmpty()) {
+                return null;
+            }
+            // Written, but not an argument: a wildcard bounded by the nearest type that can be written.
+            List<TypeMirror> arguments = new ArrayList<>();
+            for (TypeMirror a : type.getTypeArguments()) {
+                if (a.getKind() == TypeKind.WILDCARD) {
+                    WildcardType w = (WildcardType) a;
+                    TypeMirror bound = w.getExtendsBound() == null ? null : nearest(w.getExtendsBound(), depth + 1);
+                    if (w.getExtendsBound() != null && bound == null) {
+                        return null;
+                    }
+                    arguments.add(print(a).isPresent() ? a : types.getWildcardType(bound, null));
+                } else if (print(a).isPresent() || a.getKind() == TypeKind.TYPEVAR
+                        && a.toString().startsWith("capture#")) {
+                    arguments.add(a);
+                } else {
+                    TypeMirror near = nearest(a, depth + 1);
+                    if (near == null) {
+                        return null;
+                    }
+                    arguments.add(types.getWildcardType(near, null));
+                }
+            }
+            return types.getDeclaredType(element, arguments.toArray(new TypeMirror[0]));
+        }
+
+        /**
+         * Whether {@code member}, selected from a value of the type {@code receiver} that cannot be written, is also a
+         * member of the type that value is kept as.
+         */
+        private boolean isReachable(Element member, TypeMirror receiver) {
+            if (receiver.getKind() == TypeKind.ARRAY) {
+                return true;
+            }
+            SemanticModel.Kept kept = kept(receiver);
+            if (kept == null) {
+                return false;
+            }
+            if (kept.cast() != null) {
+                return true; // read as the intersection type
+            }
+            TypeMirror nearest = nearest(receiver, 0);
+            if (nearest == null || !(member.getEnclosingElement() instanceof TypeElement owner)) {
+                return false;
+            }
+            if (types.isSubtype(types.erasure(nearest), types.erasure(owner.asType()))) {
+                return true;
+            }
+            if (member instanceof ExecutableElement m && types.asElement(receiver) instanceof TypeElement site
+                    && types.asElement(nearest) instanceof TypeElement kept2) {
+                for (Element other : elements.getAllMembers(kept2)) {
+                    if (other instanceof ExecutableElement o && o.getSimpleName().equals(m.getSimpleName())
+                            && elements.overrides(m, o, site)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /** Whether the class, and each class that encloses it, can be named in the async method. */

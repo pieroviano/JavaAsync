@@ -20,7 +20,15 @@ public final class SemanticModel {
      * for a constant variable (JLS 4.12.4).
      */
     public record Variable(int id, String name, Optional<String> type, ElementKind kind, int declarationOffset,
-                           boolean constant) {
+                           boolean constant, Kept kept) {
+    }
+
+    /**
+     * How to keep a value whose type cannot be written in source (JA9005): {@code type}, the nearest type that can,
+     * for the field that holds it; {@code cast}, if not null, the type to cast it back to where it is read (an
+     * intersection type, written {@code A & B}).
+     */
+    public record Kept(String type, String cast) {
     }
 
     /** The {@code T} of the {@code CompletableFuture<T>} an async lambda returns, and whether it is {@code Void}. */
@@ -35,11 +43,18 @@ public final class SemanticModel {
     private final Map<Long, Optional<String>> iterableElementTypes;
     private final Set<Long> constantNames;
     private final Map<Integer, LambdaResult> lambdaResults;
+    private final Map<Integer, Kept> awaitKept;
+    private final Map<Long, Kept> expressionKept;
+    private final Set<Long> unreachableReceivers;
 
     SemanticModel(Map<Integer, Optional<String>> awaitTypes, Map<Integer, Variable> declarations,
                   Map<Integer, Variable> references, Map<Long, Optional<String>> expressionTypes, Set<Long> typeNames,
                   Map<Long, Optional<String>> iterableElementTypes, Set<Long> constantNames,
-                  Map<Integer, LambdaResult> lambdaResults) {
+                  Map<Integer, LambdaResult> lambdaResults, Map<Integer, Kept> awaitKept,
+                  Map<Long, Kept> expressionKept, Set<Long> unreachableReceivers) {
+        this.awaitKept = awaitKept;
+        this.expressionKept = expressionKept;
+        this.unreachableReceivers = unreachableReceivers;
         this.awaitTypes = awaitTypes;
         this.declarations = declarations;
         this.references = references;
@@ -109,6 +124,29 @@ public final class SemanticModel {
     /** Whether the expression is a simple or qualified name of a constant variable, such as a static final field. */
     public boolean isConstantName(ParserRuleContext expression) {
         return constantNames.contains(range(expression));
+    }
+
+    /** How to keep the result of an await whose type cannot be written; null if it can, or if nothing keeps it. */
+    public Kept awaitKept(Token awaitToken) {
+        return awaitKept.get(awaitToken.getStartIndex());
+    }
+
+    /** How to keep the value of an expression whose type cannot be written; null if it can, or if nothing keeps it. */
+    public Kept expressionKept(ParserRuleContext expression) {
+        return expressionKept.get(range(expression));
+    }
+
+    /**
+     * Whether a member of a type that cannot be written is selected from this expression, and is not a member of the
+     * nearest type that can: a copy kept as that type has no such member.
+     */
+    public boolean isUnreachableReceiver(ParserRuleContext expression) {
+        return unreachableReceivers.contains(range(expression));
+    }
+
+    /** Like {@link #isUnreachableReceiver(ParserRuleContext)}, for a variable referenced by this identifier. */
+    public boolean isUnreachableReceiver(Token identifier) {
+        return unreachableReceivers.contains(range(identifier.getStartIndex(), identifier.getStopIndex() + 1));
     }
 
     /** For the expression of an enhanced for over an {@code Iterable<E>}: {@code E}. Null for arrays. */

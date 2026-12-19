@@ -469,7 +469,6 @@ public final class Workspace implements AutoCloseable {
             AsyncValidator.Result validation = AsyncValidator.validate(unit);
             diagnostics.addAll(validation.diagnostics());
             List<AsyncMethod> found = validation.methods();
-            diagnostics.addAll(AsyncValidator.nestedAsyncDiagnostics(unit, found));
 
             List<Integer> errorOffsets = new ArrayList<>();
             for (Diagnostic d : diagnostics) {
@@ -478,18 +477,13 @@ public final class Workspace implements AutoCloseable {
                 }
             }
             for (AsyncMethod m : found) {
-                if (AsyncValidator.isNestedInAnotherAsyncMethod(m, found)) {
-                    continue; // inside another one: that one is blanked, with all it contains
-                }
                 int start = m.declaration().getStart().getStartIndex();
                 int stop = m.declaration().getStop() == null ? text.length()
                         : m.declaration().getStop().getStopIndex() + 1;
                 boolean broken = hasParseError(m.declaration()) || !m.hasBody()
                         || m.body().getStart() == null || m.body().getStop() == null
                         || m.declaration().getStop() == null
-                        || errorOffsets.stream().anyMatch(o -> start <= o && o <= stop)
-                        || found.stream().anyMatch(n -> n != m && AsyncValidator.isNestedInAnotherAsyncMethod(n,
-                                List.of(m, n)));
+                        || errorOffsets.stream().anyMatch(o -> start <= o && o <= stop);
                 methods.add(m);
                 if (broken) {
                     blanked.add(m);

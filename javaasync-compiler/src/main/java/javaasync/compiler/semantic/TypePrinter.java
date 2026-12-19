@@ -18,7 +18,7 @@ import javax.lang.model.type.WildcardType;
 
 /**
  * Writes a type as Java source, with fully qualified names. Empty for types that cannot be written: anonymous
- * and local classes, classes that are not accessible where the type is written, intersection and null types. A captured wildcard is written as its upper bound, or as a
+ * and local classes (except those the async method declares), classes that are not accessible where the type is written, intersection and null types. A captured wildcard is written as its upper bound, or as a
  * wildcard when it is a type argument. A capture met again while its own bound is printed (an F-bound such as
  * {@code Enum<E extends Enum<E>>}) is written as an unbounded wildcard.
  */
@@ -27,12 +27,14 @@ final class TypePrinter {
     private TypePrinter() {
     }
 
-    static Optional<String> print(TypeMirror type, Predicate<TypeElement> accessible) {
-        return print(type, new Context(accessible, Collections.newSetFromMap(new IdentityHashMap<>())));
+    static Optional<String> print(TypeMirror type, Predicate<TypeElement> accessible,
+                                  Predicate<TypeElement> nameableLocal) {
+        return print(type, new Context(accessible, nameableLocal, Collections.newSetFromMap(new IdentityHashMap<>())));
     }
 
     /** The accessibility test, and the captures being printed. */
-    private record Context(Predicate<TypeElement> accessible, Set<TypeMirror> printing) {
+    private record Context(Predicate<TypeElement> accessible, Predicate<TypeElement> nameableLocal,
+                           Set<TypeMirror> printing) {
     }
 
     private static Optional<String> print(TypeMirror type, Context context) {
@@ -63,16 +65,18 @@ final class TypePrinter {
 
     private static Optional<String> printDeclared(DeclaredType type, Context context) {
         TypeElement element = (TypeElement) type.asElement();
-        if (element.getNestingKind() == NestingKind.LOCAL || element.getNestingKind() == NestingKind.ANONYMOUS
-                || !context.accessible().test(element)) {
+        boolean local = element.getNestingKind() == NestingKind.LOCAL;
+        if (element.getNestingKind() == NestingKind.ANONYMOUS
+                || (local ? !context.nameableLocal().test(element) : !context.accessible().test(element))) {
             return Optional.empty();
         }
         // An inner class of a parameterized type (Outer<T>.Inner) cannot be written by qualified name alone.
-        if (type.getEnclosingType().getKind() == TypeKind.DECLARED
+        if (!local && type.getEnclosingType().getKind() == TypeKind.DECLARED
                 && !((DeclaredType) type.getEnclosingType()).getTypeArguments().isEmpty()) {
             return Optional.empty();
         }
-        StringBuilder sb = new StringBuilder(element.getQualifiedName());
+        // A local class that the async method declares is written by its simple name.
+        StringBuilder sb = new StringBuilder(local ? element.getSimpleName() : element.getQualifiedName());
         if (!type.getTypeArguments().isEmpty()) {
             List<String> args = new ArrayList<>();
             for (TypeMirror arg : type.getTypeArguments()) {

@@ -226,7 +226,8 @@ class ServerTest {
                     CompletableFuture<Boolean> b() { return CompletableFuture.completedFuture(true); }
 
                     public async CompletableFuture<Void> m() {
-                        class Local { }
+                        String s = "x";
+                        class Local { String g() { return s; } }
                         await b();
                     }
                 }
@@ -237,7 +238,7 @@ class ServerTest {
         h.save(uri);
         h.await("restriction", () -> !diagnostics().isEmpty());
         assertEquals("JA9004", diagnostics().get(0).getCode().getLeft());
-        assertEquals(8, diagnostics().get(0).getRange().getStart().getLine());
+        assertEquals(9, diagnostics().get(0).getRange().getStart().getLine());
         assertFalse(Files.exists(generatedJava()));
         h.change(uri, GOOD);
         h.await("cleared by the edit", () -> diagnostics().isEmpty());
@@ -270,7 +271,8 @@ class ServerTest {
                 CompletableFuture<Boolean> b() { return CompletableFuture.completedFuture(true); }
 
                 public async CompletableFuture<Void> m() {
-                    class Local { }
+                    String s = "x";
+                    class Local { String g() { return s; } }
                     await b();
                 }
             }

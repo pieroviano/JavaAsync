@@ -46,7 +46,7 @@ class JavaAsyncCompilerTest {
     }
 
     @Test
-    void valuesOfInaccessibleClassesKeptAcrossAwaitAreReported() {
+    void valuesOfInaccessibleClassesAreKeptAsTheNearestTypeThatCanBeWritten() {
         // A private class of another top-level class can be held, but not named, in Example.
         String text = """
                 import java.util.concurrent.CompletableFuture;
@@ -63,7 +63,10 @@ class JavaAsyncCompilerTest {
                     static Secret make() { return new Secret(); }
                 }
                 """;
-        assertEquals(List.of("JA9005 4:13", "JA9005 6:43"), diagnostics(text));
+        // Kept as the nearest type that can be written, Object, whose members are all that the code uses.
+        assertEquals(List.of(), diagnostics(text));
+        CompilationResult result = compile(text);
+        JavacHarness.compile(Map.of(result.outputPath(), result.javaSource().orElseThrow()));
     }
 
     @Test

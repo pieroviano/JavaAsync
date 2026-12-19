@@ -211,14 +211,6 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
         methodsByBody.put(method.body(), draft);
     }
 
-    /**
-     * Whether the async method {@code m} is declared inside the body of another async body of {@code all}. An
-     * async lambda in another async body is supported: it is generated with the body that contains it.
-     */
-    public static boolean isNestedInAnotherAsyncMethod(AsyncMethod m, List<AsyncMethod> all) {
-        return !m.isLambda() && enclosingBody(m, all) != null;
-    }
-
     /** The innermost async body of {@code all} that contains {@code m}, or null. */
     public static AsyncMethod enclosingBody(AsyncMethod m, List<AsyncMethod> all) {
         int start = m.declaration().getStart().getStartIndex();
@@ -233,19 +225,6 @@ public final class AsyncValidator extends JavaAsyncParserBaseListener {
             }
         }
         return innermost;
-    }
-
-    /** An error for each async method that is declared inside the body of another one. */
-    public static List<Diagnostic> nestedAsyncDiagnostics(ParsedUnit unit, List<AsyncMethod> methods) {
-        List<Diagnostic> result = new ArrayList<>();
-        for (AsyncMethod m : methods) {
-            if (isNestedInAnotherAsyncMethod(m, methods)) {
-                result.add(Diagnostic.error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, unit.source().name(),
-                        m.name().getLine(), m.name().getCharPositionInLine() + 1,
-                        "async methods inside the body of another async method are not supported yet"));
-            }
-        }
-        return result;
     }
 
     /** Names starting with '$' would collide with the state machine's names (and are meant for generated code). */

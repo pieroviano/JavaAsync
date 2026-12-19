@@ -298,8 +298,8 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void anAsyncMethodInsideAnAsyncLambdaIsNotSupportedYet() {
-        assertEquals(List.of("JA9004 4 m2"), codes("""
+    void anAsyncMethodInsideAnAsyncLambdaIsSupported() {
+        assertEquals(List.of(), codes("""
                 void m() {
                     java.util.function.Supplier<Object> s = async () -> {
                         return new Object() {
@@ -311,9 +311,9 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void recordPatternVariablesAcrossAwaitAreNotSupportedYet() {
+    void recordPatternVariablesAcrossAwaitAreSupported() {
         assumeTrue(Runtime.version().feature() >= 21, "pattern switches and record patterns need Java 21");
-        assertEquals(List.of("JA9006 9 s"), codes("""
+        assertEquals(List.of(), codes("""
                 record P(String s) { }
                 async CompletableFuture<String> m(Object o) {
                     switch (o) {
@@ -330,8 +330,8 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void capturesAfterAnAssignmentInTheSameStatementAreNotSupportedYet() {
-        assertEquals(List.of("JA9007 4 x", "JA9007 12 y", "JA9007 22 z"), codes("""
+    void capturesAfterAnAssignmentInTheSameStatementAreSupported() {
+        assertEquals(List.of(), codes("""
                 async CompletableFuture<String> m() {
                     String x;
                     await f();
@@ -363,11 +363,73 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void localTypesAndNestedAsyncMethodsAreNotSupportedYet() {
-        assertEquals(List.of("JA9004 2 class"), codes("""
-                async CompletableFuture<Void> m() {
-                    class Local { }
+    void localClassesAreSupportedWhenTheyUseNothingTheFrameKeeps() {
+        assertEquals(List.of(), codes("""
+                async CompletableFuture<Void> m(String p) {
+                    final String k = "k";
+                    class Local { String g() { return p + k; } }
                     await f();
+                }
+                """));
+    }
+
+    @Test
+    void aLocalClassThatUsesAVariableOfTheFrameIsNotSupported() {
+        assertEquals(List.of("JA9004 3 s"), codes("""
+                async CompletableFuture<Void> m() {
+                    String s = "x";
+                    class Local { String g() { return s; } }
+                    await f();
+                }
+                """));
+    }
+
+    @Test
+    void twoLocalClassesOfTheSameNameAreNotSupported() {
+        assertEquals(List.of("JA9004 3 Local", "JA9004 7 Local"), codes("""
+                async CompletableFuture<Void> m() {
+                    {
+                        class Local { }
+                        await f();
+                    }
+                    {
+                        class Local { }
+                        await f();
+                    }
+                }
+                """));
+    }
+
+    @Test
+    void aMemberOfTheAnonymousTypeThatTheKeptTypeLacksIsNotSupported() {
+        assertEquals(List.of("JA9005 2 o"), codes("""
+                async CompletableFuture<Void> m() {
+                    var o = new Object() { int get() { return 1; } };
+                    await f();
+                    o.get();
+                }
+                """));
+    }
+
+    @Test
+    void aMethodThatOverridesAMemberOfTheKeptTypeIsSupported() {
+        assertEquals(List.of(), codes("""
+                async CompletableFuture<Void> m() {
+                    var o = new Object() { @Override public String toString() { return "x"; } };
+                    await f();
+                    o.toString();
+                }
+                """));
+    }
+
+    @Test
+    void aCaptureAfterAnAssignmentWhereTheCopyCannotBeTakenInPlaceIsNotSupported() {
+        assertEquals(List.of("JA9007 4 x"), codes("""
+                async CompletableFuture<String> m() {
+                    String x;
+                    await f();
+                    Object[] a = { x = "a", (java.util.function.Supplier<String>) () -> x };
+                    return ((java.util.function.Supplier<String>) a[1]).get();
                 }
                 """));
     }

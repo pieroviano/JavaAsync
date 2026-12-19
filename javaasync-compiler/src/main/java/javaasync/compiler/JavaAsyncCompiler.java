@@ -57,9 +57,6 @@ public final class JavaAsyncCompiler {
             AsyncValidator.Result validation = AsyncValidator.validate(f.unit);
             f.diagnostics.addAll(validation.diagnostics());
             f.methods = validation.methods();
-            if (f.diagnostics.isEmpty()) {
-                f.diagnostics.addAll(AsyncValidator.nestedAsyncDiagnostics(f.unit, f.methods));
-            }
         }
         if (anyErrors(files) || files.stream().allMatch(f -> f.methods.isEmpty())) {
             return results(files, JavaAsyncCompiler::unchanged);
@@ -84,7 +81,7 @@ public final class JavaAsyncCompiler {
             SemanticModel model = attribution.models().get(i);
             for (AsyncMethod m : f.methods) {
                 if (AsyncValidator.enclosingBody(m, f.methods) != null) {
-                    continue; // an async lambda inside another body: generated with the body that contains it
+                    continue; // an async body inside another one: generated with the body that contains it
                 }
                 f.diagnostics.addAll(StateMachineGenerator.transform(f.unit, m, model, f.rewriter, f.recorder,
                         f.methods));
