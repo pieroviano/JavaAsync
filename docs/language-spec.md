@@ -35,6 +35,8 @@ public async CompletableFuture<String> getDataAsync() {
   `async (x, y) -> ...`, `async (String s) -> { ... }`, `async () -> await f()`
   (section 4a). `async(a)` is a call of a method named `async`: `async (...)` is a
   lambda only when `->` follows.
+- `for (await T x : source) statement` consumes an asynchronous stream, a `java.util.concurrent.Flow.Publisher`
+  (section 4b). `var` and modifiers such as `final` are allowed: `for (await final var x : source)`.
 - `await e on x` resumes the method on the executor `x` (section 5). `on` binds
   like the operand of `await`: `await f() on pool + 1` is
   `(await f() on pool) + 1`, and `await a.b() on c.d()` takes the operands
@@ -42,7 +44,7 @@ public async CompletableFuture<String> getDataAsync() {
 - These are **contextual keywords**. Existing code that uses them as names keeps
   working:
   - `async` is a modifier only in a modifier position; elsewhere it is an identifier.
-  - `await` is the operator only inside the body of an `async` method or of an
+  - `await` is the operator, and the first word of `for (await ...)`, only inside the body of an `async` method or of an
     async lambda, including the ordinary lambdas inside them. The nearest enclosing
     async method or async lambda counts. Everywhere else, including the method's parameters and
     any class declared inside the body, it is an identifier. Inside an async
@@ -151,6 +153,54 @@ Supplier<CompletableFuture<Void>> job = async () -> {
   body (in a local or anonymous class) is an ordinary async method of that class, with a state machine of its
   own (section 11).
 
+## 4b. Consuming asynchronous streams
+
+```java
+public async CompletableFuture<Integer> sumUntil(Flow.Publisher<Integer> numbers, int limit) {
+    int total = 0;
+    for (await Integer n : numbers) {
+        total += n;
+        if (total >= limit) {
+            break;
+        }
+    }
+    return total;
+}
+```
+
+[`Streams.jasync`](../examples/features/Streams.jasync)
+
+The stream type is `java.util.concurrent.Flow.Publisher` (Java 9), so no runtime library is needed.
+
+- **Where.** `for (await T x : source)` is an enhanced `for` whose first word is `await`, in the body of an async
+  method or async lambda. Outside one, `await` is an identifier and the form is a syntax error (JA0001). Like an
+  `await`, it is not allowed inside an ordinary lambda (JA1009) or a `synchronized` block (JA1010).
+- **Typing.** `source` must have a type that is a subtype of `Flow.Publisher<? extends T'>`; otherwise the error is
+  JA1016. The element type `T'` must be assignable to the variable, as for any enhanced `for` (JA0002), so
+  `for (await long x : publisherOfInteger)` unboxes and widens. `source` is evaluated once, and may contain
+  `await`.
+- **Semantics** (Reactive Streams, as the JDK's `Flow` documents it):
+
+| When | What happens |
+|---|---|
+| The loop starts | It subscribes with a subscriber of its own, waits for `onSubscribe`, then requests one item. |
+| `onNext(item)` | The body runs with `x = item`. When the body ends normally, or by `continue`, the loop requests one more item. |
+| `onComplete` | The loop ends normally. |
+| `onError(t)` | `t` is thrown at the loop, unwrapped like the exception of an `await` (a `CompletionException` with a cause is replaced by the cause). |
+| The loop is left early (`break`, `return`, a labeled jump, an exception from the body or from the stream machinery) | `cancel()` is called on the subscription once, before the jump goes on, so before a `finally` outside the loop runs. A stream that has ended (`onComplete` or `onError`) is not cancelled. |
+
+- **Backpressure.** The body may contain `await`. No item is requested until the body has finished, so the loop
+  never holds two items.
+- **Threads.** A signal from another thread continues the method on that thread, as the completion of an awaited
+  stage does. A signal that arrives while the loop is still inside `subscribe` or `request` (a synchronous
+  publisher) is handled inline, and the generated code iterates: 100,000 synchronous items run in constant stack.
+- **Misbehaving publishers.** Signals after `onComplete` or `onError`, or after the loop cancelled, are ignored.
+  An `onNext` that was not requested (a second item for one request) cancels the subscription and makes the
+  loop throw `IllegalStateException` at its next request; `onNext(null)` cancels and throws
+  `NullPointerException`; a second `onSubscribe` is cancelled.
+- **With `async(cancellable)`** (section 7), the state that resumes after a signal throws `CancellationException`
+  when the method's future was cancelled, and leaving the loop that way cancels the subscription.
+
 ## 5. Execution
 
 An async lambda follows the rules of this section and sections 6 and 7 as an async method does.
@@ -251,8 +301,9 @@ public async(cancellable) CompletableFuture<Report> build(List<Part> parts) { ..
 
 ## 9. Not in this version
 
-Asynchronous streams, other types than `CompletableFuture<T>` and
-`CompletionStage<T>` as the declared return type, and a virtual-thread backend.
+Producing asynchronous streams (`async Flow.Publisher<T>` with `yield return`), other return types than
+`CompletableFuture<T>` and `CompletionStage<T>`, and a virtual-thread backend. Consuming a stream is
+`for (await T x : source)` (section 4b).
 Continuations that switch executors are written with `await e on x`
 (section 5).
 
@@ -311,7 +362,7 @@ by name.
 
 - **Statements.** A statement that contains no `await` is copied. One that does is
   lowered into states: `if`, `while`, `do`, `for`, enhanced `for` (arrays and
-  `Iterable`s), labeled statements, `break`/`continue`, `switch` statements (colon
+  `Iterable`s), `for (await ...)` over a `Flow.Publisher`, labeled statements, `break`/`continue`, `switch` statements (colon
   and arrow forms, with fallthrough, pattern and `null` labels), `assert`, blocks,
   `try`/`catch`/`finally` and try-with-resources. A `return`, `break` or `continue` inside copied code that
   leaves it becomes a jump.
@@ -325,6 +376,14 @@ by name.
   temporary typed by `javac`; `yield` stores into it, leaving through the `finally`
   blocks it crosses. `await` may be in the selector, the guards, the rule bodies and the
   `yield` values.
+- **`for (await T x : source)`.** The loop is a lowered try-finally. A local class `$Stream<T>`, declared in front of
+  the frame once per async body that has such a loop, is the subscriber: it holds the subscription, the pending item
+  or the end signal, and the two flags that decide who resumes the machine (the signal or the state that waits,
+  whichever comes second, as the gate of an `await`). A new `$Stream` is made each time the loop is entered, so
+  late signals of an earlier run cannot reach a later one. The states are: subscribe, request (the target of
+  `continue`), and resume (take the item or end the loop, then the body). The finally block calls `close()`, which
+  cancels the subscription unless the stream ended; `break`, `return` and labeled jumps go through it like through
+  any lowered finally. The desugared view that `javac` attributes is `for (T x : javaasync$.Await.each(source))`.
 - **Assert.** `assert c : m;` with `await` reads the assertion status of the class once
   (`assert flag = true;`), then evaluates `c`, and `m` only if `c` is false.
 - **Expressions (evaluation order).** `await` may appear in any operand. Operands
@@ -454,5 +513,5 @@ for them, as in Java.
 | JA0001 | Syntax error |
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
-| JA1001–JA1015 | Async/await rules, sections 3–4a (JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>` or `CompletionStage<T>`; JA1014: a word other than `cancellable` in `async(...)`; JA1015: `async(cancellable)` on a lambda) |
+| JA1001–JA1016 | Async/await rules, sections 3–4b (JA1016: the source of `for (await ...)` is not a `Flow.Publisher`; JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>` or `CompletionStage<T>`; JA1014: a word other than `cancellable` in `async(...)`; JA1015: `async(cancellable)` on a lambda) |
 | JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired; JA9006 and JA9007 are not reported for any supported source) |

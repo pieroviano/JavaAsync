@@ -121,6 +121,37 @@ List<CompletableFuture<Integer>> sizes = urls.stream()
   accepted: `stage.thenCompose(async x -> await f(x) + 1)`. The lambda still creates a `CompletableFuture`.
 - `await ... on executor` works inside an async lambda too.
 
+## Streams: `Flow.Publisher`
+
+[`Streams.jasync`](../examples/features/Streams.jasync)
+
+`for (await T x : source)` consumes any `java.util.concurrent.Flow.Publisher`: the JDK's `SubmissionPublisher`, or the
+publisher of a library that implements the Reactive Streams interfaces of `Flow` (libraries that use the
+`org.reactivestreams` interfaces offer an adapter, for example `JdkFlowAdapter` in Reactor and
+`FlowAdapters` in the `reactive-streams` jar).
+
+```java
+async CompletableFuture<List<String>> fetchAll(Flow.Publisher<String> keys) {
+    List<String> values = new ArrayList<>();
+    for (await String key : keys) {
+        values.add(await fetch(key));   // the next key is requested after this await
+    }
+    return values;
+}
+```
+
+- **Demand.** The loop requests one item and asks for the next only when the body has finished. A slow body, also one
+  that awaits, slows the publisher down instead of buffering.
+- **Where the body runs.** On the thread that signalled `onNext`, or on the calling thread when the item arrives while
+  the loop is still in `subscribe` or `request`. Use `await e on executor` in the body to move.
+- **Errors and ending.** `onError` is thrown at the loop and can be caught around it; `onComplete` ends it.
+- **Leaving early.** `break`, `return`, a labeled jump or an exception cancels the subscription, once, before the jump
+  continues. A `try`/`finally` around the loop sees the subscription already cancelled. A stream that ended is not cancelled.
+- **Several loops over one publisher** subscribe once per loop: a `SubmissionPublisher` delivers to every subscriber, a
+  cold publisher starts again.
+- **`async(cancellable)`.** Cancelling the method's future makes the next resumption throw `CancellationException`,
+  which cancels the subscription. A method that is waiting for an item that never comes is not woken by the cancellation.
+
 ## Callbacks written as classes
 
 Where a callback is an interface that an anonymous or local class implements, the method may be `async`
