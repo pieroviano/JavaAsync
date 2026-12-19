@@ -625,6 +625,58 @@ class FeaturesTest {
         h.await("clean", () -> h.client.latest.get(uri).isEmpty());
     }
 
+    @Test
+    void quickFixMakeAsyncKeepsACompletionStageReturnType() throws Exception {
+        openFile("src/main/jasync/demo/Fix.jasync", """
+                package demo;
+
+                import java.util.concurrent.CompletableFuture;
+                import java.util.concurrent.CompletionStage;
+
+                public class Fix {
+                    CompletableFuture<String> load() {
+                        return CompletableFuture.completedFuture("x");
+                    }
+
+                    CompletionStage<String> run() {
+                        String s = await load();
+                        return s;
+                    }
+                }
+                """);
+        h.await("errors", () -> !h.client.latest.getOrDefault(uri, List.of()).isEmpty());
+        List<CodeAction> all = new ArrayList<>();
+        for (Diagnostic d : h.client.latest.get(uri)) {
+            all.addAll(actions(d));
+        }
+        CodeAction make = all.stream().filter(a -> a.getTitle().equals("Make 'run' async")).findFirst()
+                .orElseThrow(() -> new AssertionError(all.stream().map(CodeAction::getTitle).toList() + " "
+                        + h.client.latest.get(uri)));
+        assertEquals(1, make.getEdit().getChanges().get(uri).size());
+        assertEquals("async ", make.getEdit().getChanges().get(uri).get(0).getNewText());
+        String fixed = apply(make);
+        assertTrue(fixed.contains("async CompletionStage<String> run()"), fixed);
+        assertFalse(fixed.contains("CompletableFuture<String> run()"), fixed);
+    }
+
+    @Test
+    void noReturnTypeFixIsOfferedForACompletionStageReturnType() throws Exception {
+        openFile("src/main/jasync/demo/Fix.jasync", """
+                package demo;
+
+                import java.util.concurrent.CompletionStage;
+
+                public class Fix {
+                    public async CompletionStage<?> m() {
+                        return null;
+                    }
+                }
+                """);
+        List<CodeAction> offered = actions(diagnostic("JA1004"));
+        assertTrue(offered.stream().noneMatch(a -> a.getTitle().startsWith("Change the return type")),
+                offered.stream().map(CodeAction::getTitle).toList().toString());
+    }
+
     // --- rename
 
     @Test

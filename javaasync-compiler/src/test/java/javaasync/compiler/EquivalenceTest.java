@@ -41,6 +41,7 @@ class EquivalenceTest {
             import java.util.Iterator;
             import java.util.List;
             import java.util.concurrent.CompletableFuture;
+            import java.util.concurrent.CompletionStage;
             import java.util.concurrent.TimeUnit;
             import java.util.function.Supplier;
             import java.util.stream.Collectors;
@@ -71,6 +72,17 @@ class EquivalenceTest {
                 <T> CompletableFuture<T> fail(String message) {
                     log.add("fail:" + message);
                     return complete(null, new IllegalStateException(message));
+                }
+
+                async CompletionStage<String> stage(String s) {
+                    String r = await v(s);
+                    log.add("stage:" + r);
+                    return r + "!";
+                }
+
+                async CompletionStage<String> stageFail(String s) {
+                    await v(s);
+                    throw new IllegalStateException("stageFail:" + s);
                 }
 
                 CompletableFuture<String> setField(String s) {
@@ -945,6 +957,19 @@ class EquivalenceTest {
                     return s;
                 }
                 return "";
+                """);
+        scenario("completionStageMethods", """
+                String a = await stage(t("a"));
+                String b = await stage(await stage(t("b")));
+                return a + b + await v("end");
+                """);
+        scenario("completionStageFailure", """
+                try {
+                    await stageFail(t("x"));
+                } catch (IllegalStateException e) {
+                    return e.getMessage() + n(1);
+                }
+                return "none";
                 """);
         scenario("catchThrowable", """
                 try {
