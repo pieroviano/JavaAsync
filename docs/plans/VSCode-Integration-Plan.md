@@ -310,8 +310,8 @@ The compiler must serve an editor. A one-shot CLI is not enough.
         compiled as one file (`EquivalenceTest.sourceText()`). `-DupdateGolden=true` rewrites them.
     -   Properties checked for all of those: all lines mapped, to existing lines, and a generated line that
         equals a source line occurring once in the source maps to that line.
-    -   The SMAP uses only forms with an increment of 1 (`s:g` and `s,n:g`). Not tested in a debugger here (S2 did
-        that with a hand-written SMAP); injecting it is phase 2 and 5.
+    -   The SMAP uses only forms with an increment of 1 (`s#1:g` and `s#1,n:g`; Phase 5 added the file id `#1`, without
+        which JDI rejects the map). Not tested in a debugger in this phase; injecting it is phase 2 and 5.
 -   [x] **Positions API** on the desugared view:
     -   element at offset, type at offset, scope at offset (`Trees.getScope`);
     -   all reported in source offsets through `OffsetMap`.
@@ -581,40 +581,59 @@ percentile for completion and under 500 ms for diagnostics on a 500-line file.
 
 ### Phase 5 --- Debugging in `.jasync` sources
 
-Plan A (if S2 succeeds): **JSR-45 SMAP**
+Plan A (S2 succeeded, so this is what was built): **JSR-45 SMAP**
 
--   [ ] Classes compiled by the Maven build: goal `process-classes` injects the
-    `SourceDebugExtension` attribute from the source map. This needs ASM, as a build-time
-    dependency only, so generated code still needs no runtime library.
--   [ ] Classes compiled by jdt.ls: ECJ cannot add SMAP. Either:
-    -   the extension runs the same injector on jdt.ls output after each build (via
-        `java.onDidProjectsImport` or watching the output folder);
-    -   or, if that is not reliable, fall back to plan B for runs started from VS Code.
--   [ ] `contributes.breakpoints` for `jasync`; verify step over, step into, exception
-    breakpoints and stack frames that show `Foo.jasync:42`.
+-   [x] Classes compiled by the Maven build: goal `process-classes` injects the `SourceDebugExtension` attribute
+    (done in Phase 2: `inject-smap`, `inject-test-smap`).
+-   [x] Classes compiled by jdt.ls: ECJ cannot add SMAP, and rewrites the classes on every build. Done as
+    follows:
+    -   The language server has `javaasync.lsp.SmapSync` and the request `javaasync/injectSmap`. For each
+        generated file with a `.smap` sidecar it writes the SMAP into the classes of that file in the output folders
+        of the project (`outputFolders` of `javaasync/configure`; the extension sends the directories of the
+        project's class path, the server defaults to `target/classes` and `target/test-classes`). It remembers
+        the modification time of each class it has handled, and replaces the file through a temporary file.
+    -   It runs every 1.5 s in the server (this covers builds while editing, and test runs from the Test Explorer),
+        and before each launch: the extension registers a debug configuration provider for type `java`
+        (`resolveDebugConfigurationWithSubstitutedVariables`) that runs `java.workspace.compile(false)` and then
+        `javaasync/injectSmap` (setting `javaasync.debug.injectBeforeLaunch`, default on). It does not rely on
+        `java.onDidProjectsImport`. The race between a launch and a rebuild is closed for launches from VS Code;
+        for any other launcher only the 1.5 s poll applies.
+    -   Plan B (breakpoint mirroring) was not needed and was not built.
+-   [x] `contributes.breakpoints` for `jasync`: done in Phase 3. A breakpoint set in `Greeter.jasync` stops a
+    launch of the Maven fixture in a real VS Code, with the `.jasync` path and line in the stack frame
+    (`extension.test.ts`). Step over and into, exception breakpoints: tested with JDI only for stepping (below); not in
+    the VS Code UI.
+-   **Bug found by the JDI test, fixed:** the SMAP written by Phase 1 used line entries without a file id
+    (`7,2:6`), which the JDK's JDI parser rejects ("Bad SourceDebugExtension, no matching source id 0"). The
+    spike S2 had worked only because its hand-written SMAP used `#1`. Entries are now `7#1,2:6`. Golden files
+    changed. The Phase 1 note that "the SMAP uses only `s:g` and `s,n:g`" is out of date.
 
-Plan B (fallback): **breakpoint mirroring**
+Plan B (fallback): **breakpoint mirroring**. Not built: plan A works.
 
--   [ ] The extension translates each breakpoint in a `.jasync` file to the first generated
-    line for that statement (through the source map) and registers it with
-    `vscode.debug.addBreakpoints`. These breakpoints are hidden from the user and kept in
-    sync on edit and on regeneration.
--   [ ] When a debug session stops in a generated file, the extension offers "open
-    source at line N", or navigates there automatically, depending on a setting.
+-   [ ] Not done, not needed: mirroring breakpoints with `vscode.debug.addBreakpoints`.
+-   [x] When a debug session stops in a generated file (a class without SMAP), the extension opens the matching
+    `.jasync` line: a debug adapter tracker for `java` watches for `stopped` and the following `stackTrace`
+    response (`debugMapping.ts`, unit-tested). Setting `javaasync.debug.openSourceWhenStoppedInGenerated`:
+    `auto` (default), `ask`, `never`.
 
 For both plans:
 
--   [ ] Variables:
-    -   hoisted locals appear as `$frame.x`;
-    -   document this in v1;
-    -   evaluate later a debug adapter proxy that flattens `$frame` into the locals view
-        (it is not part of the first release).
--   [ ] Async call stacks: document how to read `lambda$method$N` frames; VS Code cannot
-    reconstruct logical async stacks in v1.
+-   [x] Variables: hoisted locals appear as `$frame.x`; documented in [docs/vscode.md](../vscode.md#debugging). A debug
+    adapter proxy that flattens `$frame` is not built.
+-   [x] Async call stacks: documented how to read the lambda frames and what is lost (`docs/vscode.md`).
+
+Tests: `SmapDebugTest` (JDI, real launch of a JVM: binding by `.jasync` line, frames, stepping across an `await`,
+repair after a rebuild, control without SMAP); `debugMapping.test.ts`; the VS Code integration test of the
+breakpoint. **Needs a manual check:** step over and into an `await` in the UI, exception breakpoints, hot code replace,
+conditional breakpoints, logpoints, Linux/macOS, Gradle. A package-relative SMAP path was not tried; the
+project-relative path works.
 
 Done when: a breakpoint set in a `.jasync` file hits, and stepping across an `await` lands
 on the next source statement, at least for runs launched from VS Code (plan B) or for both
 VS Code runs and `mvn` builds (plan A).
+
+-   Result: the breakpoint hits (VS Code, and JDI). Stepping across an `await` was tested with JDI (it reaches the
+    next `.jasync` statement, every stop on a mapped line); in the VS Code UI it was not tested.
 
 ### Phase 6 --- Navigation across Java and JavaAsync
 

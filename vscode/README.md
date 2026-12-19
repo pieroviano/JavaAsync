@@ -70,3 +70,9 @@ npm test               # unit tests, then the extension tests in VS Code
   matching tests, `JAVAASYNC_KEEP_TEST_DIR=1` keeps the temporary folder.
 
 The extension is not published. `.vscodeignore` is set up for `vsce package` (not run here).
+
+## Debugging
+
+Breakpoints in `.jasync` files work with the Java debugger; see [docs/vscode.md](../docs/vscode.md#debugging) (settings
+`javaasync.debug.injectBeforeLaunch` and `javaasync.debug.openSourceWhenStoppedInGenerated`, `$frame` variables, reading
+async stack frames).

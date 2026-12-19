@@ -111,7 +111,8 @@ starts with a comment naming its `.jasync` source, and the marker line
 Each state is marked
 `// line N` and each suspension `// await, line N`, with line numbers referring to
 the source. Local variables are fields of a local class `$Frame`, so a debugger
-shows them as `$frame.name`.
+shows them as `$frame.name`. Breakpoints can be set in `.jasync` files; see
+[docs/vscode.md](docs/vscode.md#debugging).
 
 ## Limitations
 
