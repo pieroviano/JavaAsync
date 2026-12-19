@@ -76,6 +76,7 @@ final class SmapSync {
     private int injectClass(Path file, String javaName, String smap) {
         try {
             long modified = Files.getLastModifiedTime(file).toMillis();
+            long size = Files.size(file);
             Long known = done.get(file);
             if (known != null && known == modified) {
                 return 0;
@@ -91,6 +92,10 @@ final class SmapSync {
             Path temp = file.resolveSibling(file.getFileName() + ".jasync-tmp");
             try {
                 Files.write(temp, SmapInjector.inject(bytes, smap));
+                // The build rewrote the class meanwhile: keep its newer code, the next round injects again.
+                if (Files.getLastModifiedTime(file).toMillis() != modified || Files.size(file) != size) {
+                    return 0;
+                }
                 Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(temp);

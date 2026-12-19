@@ -260,6 +260,58 @@ class ServerTest {
         assertTrue(Files.exists(handWritten), "files without the marker are not ours");
     }
 
+    private static final String RESTRICTED = """
+            package demo;
+
+            import java.util.concurrent.CompletableFuture;
+
+            public class Hello {
+                CompletableFuture<Boolean> b() { return CompletableFuture.completedFuture(true); }
+
+                public async CompletableFuture<Void> m() {
+                    assert await b();
+                }
+            }
+            """;
+
+    @Test
+    void generateAllKeepsRestrictionsForClientUrisWithEncodedDriveLetter() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(System.getProperty("os.name").startsWith("Windows"));
+        String normal = h.write("src/main/jasync/demo/Hello.jasync", RESTRICTED);
+        String raw = "file:///" + Character.toLowerCase(normal.charAt(8)) + "%3A" + normal.substring(10);
+        h.open(raw, RESTRICTED);
+        h.await("analysis", () -> h.client.latest.get(raw) != null);
+        h.remote.generateAll().get(60, TimeUnit.SECONDS);
+        h.await("restriction", () -> h.client.latest.get(raw).stream().anyMatch(d -> "JA9001".equals(d.getCode().getLeft())));
+        h.change(raw, GOOD);
+        h.await("cleared by the edit", () -> h.client.latest.get(raw).isEmpty());
+    }
+
+    @Test
+    void generateAllWritesANestedModuleOnceIntoItsOwnProject(@TempDir Path ws) throws Exception {
+        Path app = ws.resolve("app");
+        Files.createDirectories(app);
+        Files.writeString(app.resolve("pom.xml"), "<project/>");
+        try (ServerHarness n = new ServerHarness(ws, 300)) {
+            n.initialize();
+            n.write("app/src/main/jasync/demo/Hello.jasync", GOOD);
+            n.remote.configure(new ConfigureParams(List.of(new ProjectConfig(app.toUri().toString()))));
+            Protocol.GenerateAllResult result = n.remote.generateAll().get(60, TimeUnit.SECONDS);
+            assertEquals(1, result.generated());
+            assertTrue(Files.exists(app.resolve("target/generated-sources/javaasync/demo/Hello.java")));
+        }
+    }
+
+    @Test
+    void javaChangesRefreshOpenDocuments() throws Exception {
+        h.open(uri, GOOD);
+        h.await("analysis", () -> diagnostics() != null);
+        long before = h.client.count(uri);
+        h.remote.getWorkspaceService().didChangeWatchedFiles(new DidChangeWatchedFilesParams(
+                List.of(new FileEvent(dir.resolve("src/main/java/demo/Names.java").toUri().toString(), FileChangeType.Changed))));
+        h.await("republished", () -> h.client.count(uri) > before);
+    }
+
     @Test
     void generateAllReportsDocumentsWithErrors() throws Exception {
         String broken = h.write("src/main/jasync/demo/Broken.jasync", BROKEN_SYNTAX.replace("Hello", "Broken"));

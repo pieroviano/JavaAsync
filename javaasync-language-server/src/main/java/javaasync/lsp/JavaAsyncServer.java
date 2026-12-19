@@ -240,7 +240,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
             String text = params.getContentChanges().get(params.getContentChanges().size() - 1).getText();
             openDocuments.put(uri, text);
             projects.forFile(uri).setDocument(uri, text);
-            generationDiagnostics.remove(uri);
+            generationDiagnostics.remove(normalizeKey(uri));
             schedule(uri, debounceMillis, false);
         }
 
@@ -254,7 +254,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
             if (f != null) {
                 f.cancel(false);
             }
-            generationDiagnostics.remove(uri);
+            generationDiagnostics.remove(normalizeKey(uri));
             projects.forFile(uri).closeDocument(uri);
             publish(uri, List.of());
         }
@@ -347,19 +347,19 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
 
         @Override
         public void didChangeWatchedFiles(DidChangeWatchedFilesParams params) {
-            boolean refresh = false;
+            // Any change can matter: Java sources and class files are what .jasync documents are analyzed against.
+            boolean refresh = !params.getChanges().isEmpty();
             projects.all().forEach(Project::invalidate);
             for (org.eclipse.lsp4j.FileEvent e : params.getChanges()) {
                 if (!e.getUri().endsWith(".jasync")) {
                     continue;
                 }
-                refresh = true;
                 if (e.getType() == FileChangeType.Deleted && !openDocuments.containsKey(e.getUri())) {
                     executor.execute(() -> removeGenerated(e.getUri()));
                 }
             }
             if (refresh) {
-                executor.execute(() -> new ArrayList<>(openDocuments.keySet()).forEach(u -> diagnose(u, false)));
+                executor.execute(() -> new ArrayList<>(openDocuments.keySet()).forEach(u -> schedule(u, debounceMillis, false)));
             }
         }
     };
@@ -408,7 +408,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
             for (Project project : projects.all()) {
                 for (String uri : project.workspace().documents()) {
                     Path source = pathOf(uri);
-                    if (source == null || !project.hasSource(source)) {
+                    if (source == null || !project.hasSource(source) || projects.forFile(uri) != project) {
                         continue;
                     }
                     Optional<Path> out = generate(project, uri, source);
@@ -570,7 +570,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
             diagnostics.add(toLsp(p.diagnostic(), index.position(p.range().start()),
                     index.position(Math.max(p.range().end(), Math.min(p.range().start() + 1, analysis.text().length())))));
         }
-        diagnostics.addAll(generationDiagnostics.getOrDefault(uri, List.of()));
+        diagnostics.addAll(generationDiagnostics.getOrDefault(normalizeKey(uri), List.of()));
         publish(uri, diagnostics);
         return !analysis.hasErrors();
     }
@@ -598,7 +598,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
     private Optional<Path> generate(Project project, String uri, Path source) {
         Generated g = project.workspace().generate(uri);
         List<org.eclipse.lsp4j.Diagnostic> extra = new ArrayList<>();
-        String text = openDocuments.get(uri);
+        String text = openTextOf(normalizeKey(uri));
         LineIndex index = text == null ? null : new LineIndex(text);
         for (Diagnostic d : g.diagnostics()) {
             String id = d.code().id();
@@ -608,9 +608,9 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
             }
         }
         if (!extra.isEmpty()) {
-            generationDiagnostics.put(uri, extra);
+            generationDiagnostics.put(normalizeKey(uri), extra);
         } else {
-            generationDiagnostics.remove(uri);
+            generationDiagnostics.remove(normalizeKey(uri));
         }
         if (g.javaSource().isEmpty() || g.sourceMap().isEmpty() || g.hasErrors()) {
             if (g.diagnostics().isEmpty()) {

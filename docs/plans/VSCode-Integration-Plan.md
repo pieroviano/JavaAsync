@@ -759,14 +759,20 @@ callers; from Java, definition into an async method lands in the `.jasync` sourc
 
 -   [ ] A Maven project mixing `.java` and `.jasync` opens in VS Code with redhat.java and
     the JavaAsync extension, and shows no false errors.
+    Status: partly met. Tested on Windows with redhat.java 1.59.0 and the fixture projects; multi-module Maven, Gradle (Buildship) and other platforms were not tried.
 -   [ ] Editing a `.jasync` file gives live diagnostics, hover, completion, definition,
     outline and quick fixes for the common JA codes.
+    Status: met for diagnostics, hover, completion, definition, outline; quick fixes cover only some JA codes (see Phase 4 notes).
 -   [ ] Saving updates the generated code. Java callers see the change without manual steps.
+    Status: partly met. Java callers see a save of a `.jasync` file; the reverse direction (a Java edit refreshing `.jasync` diagnostics) is covered by file-watcher events for `.java` and `.class` files and has a protocol-level test only.
 -   [ ] Run, Debug and Test from VS Code use the generated code. Breakpoints in `.jasync`
     files hit (plan A or B).
+    Status: partly met. Run and debug of `.jasync` breakpoints verified in VS Code; Test Explorer discovery works, but results are not mapped back to `.jasync` and runs from the Testing view were not automated. Hot code replace untested.
 -   [ ] `mvn verify` from the command line produces the same generated code as the editor.
+    Status: not verified. Both use the same compiler and write the same files, but no test compares the plugin output with the server output yet.
 -   [ ] Extension and plugin are documented, tested in CI on three operating systems, and
     published.
+    Status: not met. Documented, but the CI workflow has never run (nothing pushed) and nothing is published. The build now targets Java 25 (root pom, `build.yml` only has a JDK 25 leg); the earlier JDK 17/21 support is no longer enforced.
 
 ## 9. Suggested order and size
 

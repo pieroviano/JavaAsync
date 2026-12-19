@@ -106,7 +106,7 @@ export class ServerManager implements vscode.Disposable {
           return empty && this.definitionFallback ? this.definitionFallback(document, position) : own;
         },
       },
-      synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher('**/*.jasync') },
+      synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher('**/*.{jasync,java,class}') },
       errorHandler: {
         error: () => ({ action: ErrorAction.Continue }),
         closed: () => {
