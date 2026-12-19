@@ -175,7 +175,9 @@ describe('JavaAsync extension', function () {
     const doc = await vscode.workspace.openTextDocument(greeter);
     await replaceAll(greeter, original.replace('greetAsync', 'greetLater'));
     await doc.save();
-    await waitFor('Main.java to break', () => errors(main).find((d) => d.message.includes('greetAsync')), 120000);
+    await waitFor('Main.java to break', () => errors(main).find((d) => d.message.includes('greetAsync')), 120000, () =>
+      'generated file renamed: ' + (fs.existsSync(generated) && fs.readFileSync(generated, 'utf8').includes('greetLater')) +
+      ', Main.java diagnostics: ' + JSON.stringify(vscode.languages.getDiagnostics(main).map((d) => d.message)));
     await replaceAll(greeter, original);
     await doc.save();
     await waitFor('Main.java to compile again', () => errors(main).length === 0, 120000);

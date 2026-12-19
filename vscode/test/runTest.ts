@@ -64,7 +64,12 @@ async function main(): Promise<void> {
     });
   } finally {
     if (!process.env.JAVAASYNC_KEEP_TEST_DIR) {
-      fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 1000 });
+      try {
+        fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 1000 });
+      } catch (e) {
+        // On Windows a process that VS Code started can still hold a file; the tests have already passed or failed.
+        console.warn('Could not delete ' + work + ': ' + e);
+      }
     } else {
       console.log('Kept ' + work);
     }
