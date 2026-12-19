@@ -51,6 +51,23 @@ class LiftedRestrictionsTest {
                     return s.get();
                 }
 
+                static String ov(Runnable r) {
+                    r.run();
+                    return "r";
+                }
+
+                static String ov(java.util.concurrent.Callable<String> c) {
+                    try {
+                        return "c:" + c.call();
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+
+                static class Base {
+                    Base(String s) { }
+                }
+
                 <T> CompletableFuture<T> v(T value) {
                     log.add("v:" + value);
                     return complete(value, null);
@@ -434,6 +451,199 @@ class LiftedRestrictionsTest {
                 String x;
                 await v(1);
                 return call(x = t("r"), () -> x + x);
+                """);
+        // JA9004: a local class that uses variables that the frame keeps.
+        scenario("localClassUsesVariablesOfTheFrame", """
+                String s = await v("a");
+                int n = await v(2);
+                class Tagger {
+                    String tag() {
+                        return s + n;
+                    }
+                }
+                Tagger tagger = new Tagger();
+                await v(3);
+                return tagger.tag() + new Tagger().tag();
+                """);
+        scenario("localClassCopiesTheVariablesOfItsOwnIteration", """
+                List<Supplier<String>> parts = new ArrayList<>();
+                for (int i = 0; i < 3; i++) {
+                    final int k = i;
+                    String s = await v("s" + i);
+                    class Part implements Supplier<String> {
+                        @Override
+                        public String get() {
+                            return s + "/" + k;
+                        }
+                    }
+                    parts.add(new Part());
+                }
+                await v(9);
+                StringBuilder sb = new StringBuilder();
+                for (Supplier<String> p : parts) {
+                    sb.append(p.get()).append(';');
+                }
+                return sb.toString();
+                """);
+        scenario("localClassWithInitializersConstructorsAndASubclass", """
+                String s = await v("p");
+                class Base {
+                    String f = s + "1";
+                    final String c;
+
+                    Base() {
+                        this("dflt");
+                    }
+
+                    Base(String c) {
+                        this.c = c + s;
+                        t("base " + s + f);
+                    }
+
+                    String s() {
+                        return s;
+                    }
+                }
+                class Derived extends Base {
+                    String g = f + "2";
+
+                    Derived() {
+                        super("custom");
+                    }
+                }
+                Derived d = new Derived();
+                await v(1);
+                return d.g + d.s() + d.c + new Base().c;
+                """);
+        scenario("localClassUsesAVariableInALambdaAndAnInnerClass", """
+                String s = await v("l");
+                class Outer {
+                    Supplier<String> lambda() {
+                        return () -> s + "!";
+                    }
+
+                    Object inner() {
+                        return new Object() {
+                            @Override
+                            public String toString() {
+                                return "inner " + s;
+                            }
+                        };
+                    }
+                }
+                Outer o = new Outer();
+                await v(1);
+                return o.lambda().get() + o.inner();
+                """);
+        // JA9004: local classes whose names clash.
+        scenario("localClassesOfTheSameNameInSiblingBlocks", """
+                String a;
+                {
+                    class Pair {
+                        Pair() {
+                            t("first");
+                        }
+
+                        String who() {
+                            return "first";
+                        }
+                    }
+                    var pair = new Pair();
+                    a = await v("x") + pair.who() + new Pair().who();
+                }
+                String b;
+                {
+                    record Pair(String n) {
+                        Pair {
+                            n = n + "!";
+                        }
+                    }
+                    List<Pair> pairs = List.of(new Pair("y"));
+                    b = await v("z") + pairs.get(0).n();
+                }
+                String c;
+                {
+                    class Pair {
+                        String who() {
+                            return "third";
+                        }
+                    }
+                    c = new Pair().who();
+                }
+                return a + b + c;
+                """);
+        scenario("localClassHidingAMemberClassOfTheSameName", """
+                String m1 = new Member().s();
+                await v(1);
+                class Member {
+                    String s() {
+                        return "local";
+                    }
+                }
+                Member m = new Member();
+                await v(2);
+                return m1 + m.s() + (m instanceof Member);
+                """);
+        // JA9007: the cases where the copy used to be impossible to take where the lambda is created.
+
+        scenario("lambdaThatIsTheOperandOfACast", """
+                String x;
+                await v(1);
+                Object[] a = { x = t("a"), (Supplier<String>) () -> x + "!" };
+                await v(2);
+                return ((Supplier<?>) a[1]).get() + x;
+                """);
+        scenario("lambdaInACallWithOverloadsAfterTheAssignment", """
+                String x;
+                await v(1);
+                String r = t(x = t("m")) + ov(() -> t(x + "~"));
+                await v(2);
+                return r + x + ov(() -> { t("run"); });
+                """);
+        scenario("anonymousClassAsAStatementAfterTheAssignment", """
+                String x;
+                await v(1);
+                new Base(x = t("v")) {
+                    {
+                        t("init " + x);
+                    }
+                };
+                await v(2);
+                return x;
+                """);
+        scenario("anonymousClassWhoseArgumentsAssignTheVariable", """
+                String x;
+                await v(1);
+                String r = String.valueOf(new Base(x = t("v")) {
+                    @Override
+                    public String toString() {
+                        return "ts " + x;
+                    }
+                });
+                await v(2);
+                return r + x;
+                """);
+        scenario("lambdaCreatedInALoopOfTheAssigningStatement", """
+                String x;
+                await v(1);
+                Supplier<String> s = null;
+                for (int i = 0; i < 3 && s == null; i++) {
+                    if (i == 2) {
+                        x = t("l" + i);
+                        s = () -> x + "?";
+                        break;
+                    }
+                }
+                await v(2);
+                return s.get();
+                """);
+        scenario("lambdaAfterAnAssignmentInEachBranch", """
+                String x;
+                await v(1);
+                boolean c = (await v(2)) > 1;
+                Supplier<String> s = c ? (x = t("yes")) == null ? null : () -> x : (x = t("no")) == null ? null : () -> x;
+                await v(3);
+                return s.get();
                 """);
     }
 

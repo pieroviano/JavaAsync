@@ -173,8 +173,15 @@ public final class JavacAttribution {
             for (CompilationUnitTree cu : trees) {
                 Unit u = unitsBySource.get(cu.getSourceFile().toUri());
                 if (u != null) {
-                    Collector collector2 = new Collector(task, cu, u, maps.get(u), texts.get(u));
-                    models.put(u, collector2.collect());
+                    Collector collector2 = new Collector(task, cu, u, maps.get(u), texts.get(u), Map.of());
+                    SemanticModel model = collector2.collect();
+                    Map<Element, SemanticModel.TypeRename> clashing = collector2.clashingLocalClasses();
+                    if (!clashing.isEmpty()) {
+                        // The local classes that are moved to the top of their body get names that do not clash.
+                        collector2 = new Collector(task, cu, u, maps.get(u), texts.get(u), clashing);
+                        model = collector2.collect();
+                    }
+                    models.put(u, model);
                     targetErrors.addAll(collector2.targetErrors);
                 }
             }
@@ -426,11 +433,14 @@ public final class JavacAttribution {
         private final Map<Integer, SemanticModel.Kept> awaitKept = new HashMap<>();
         private final Map<Long, SemanticModel.Kept> expressionKept = new HashMap<>();
         private final Set<Long> unreachableReceivers = new HashSet<>();
-        private final Set<Long> overloadedLambdas = new HashSet<>();
-        private final Set<Integer> shadowedLocalClasses = new HashSet<>();
-        /** The local classes of the async bodies, with the offset of their closing brace, and the types they use. */
+        /** The local classes that are given another name, by element, and the offsets of what names them. */
+        private final Map<Element, SemanticModel.TypeRename> renames;
+        private final Map<Integer, SemanticModel.TypeRename> typeRenames = new HashMap<>();
+        /** The local classes of the async bodies that a move to the top of the body could clash: {Element, body}. */
         private final List<Object[]> localClasses = new ArrayList<>();
         private final List<Object[]> typeUses = new ArrayList<>(); // {Element, start of the body}
+        /** How many class bodies, anonymous ones too, are open inside the async body being scanned. */
+        private int classDepth;
         /** The start of the body of the innermost async method or lambda being scanned. */
         private int innerBodyStart = -1;
         /** The derived offsets of the body of the async method being scanned. */
@@ -440,7 +450,9 @@ public final class JavacAttribution {
         private Scope scope;
         private final Map<TypeElement, Boolean> accessible = new HashMap<>();
 
-        Collector(JavacTask task, CompilationUnitTree cu, Unit unit, OffsetMap map, String derived) {
+        Collector(JavacTask task, CompilationUnitTree cu, Unit unit, OffsetMap map, String derived,
+                  Map<Element, SemanticModel.TypeRename> renames) {
+            this.renames = renames;
             this.trees = Trees.instance(task);
             this.types = task.getTypes();
             this.iterable = task.getElements().getTypeElement("java.lang.Iterable");
@@ -462,24 +474,37 @@ public final class JavacAttribution {
         SemanticModel collect() {
             inAsync.push(false);
             scan(cu, null);
-            findShadowedLocalClasses();
             return new SemanticModel(awaitTypes, declarations, references, expressionTypes, typeNames,
                     iterableElementTypes, constantNames, lambdaResults, awaitKept, expressionKept,
-                    unreachableReceivers, overloadedLambdas, shadowedLocalClasses);
+                    unreachableReceivers, typeRenames);
         }
 
-        /** A local class whose simple name is, somewhere else in its async body, that of another type. */
-        private void findShadowedLocalClasses() {
-            for (Object[] local : localClasses) {
+        /**
+         * The local classes whose simple name is, somewhere else in their async body, that of another type or of
+         * another local class that is not inside a class: moving them to the top of the body would change what the
+         * name means there. Each gets a name of its own.
+         */
+        Map<Element, SemanticModel.TypeRename> clashingLocalClasses() {
+            Map<Element, SemanticModel.TypeRename> clashing = new java.util.LinkedHashMap<>();
+            for (int i = 0; i < localClasses.size(); i++) {
+                Object[] local = localClasses.get(i);
                 Element cls = (Element) local[0];
+                boolean clash = false;
+                for (int k = 0; k < localClasses.size() && !clash; k++) {
+                    Object[] other = localClasses.get(k);
+                    clash = k != i && other[1].equals(local[1])
+                            && ((Element) other[0]).getSimpleName().equals(cls.getSimpleName());
+                }
                 for (Object[] u : typeUses) {
                     Element use = (Element) u[0];
-                    if (u[1].equals(local[2]) && !use.equals(cls) && use.getSimpleName().equals(cls.getSimpleName())) {
-                        shadowedLocalClasses.add((Integer) local[1]);
-                        break;
-                    }
+                    clash |= u[1].equals(local[1]) && !use.equals(cls)
+                            && use.getSimpleName().equals(cls.getSimpleName());
+                }
+                if (clash) {
+                    clashing.put(cls, new SemanticModel.TypeRename(i + 1, cls.getSimpleName() + "$" + (i + 1)));
                 }
             }
+            return clashing;
         }
 
         private boolean active() {
@@ -498,13 +523,16 @@ public final class JavacAttribution {
             }
             inAsync.push(active() || async);
             int savedInner = innerBodyStart;
+            int savedDepth = classDepth;
             if (async) {
                 innerBodyStart = (int) positions.getStartPosition(cu, method.getBody());
+                classDepth = 0;
             }
             try {
                 return super.visitMethod(method, unused);
             } finally {
                 innerBodyStart = savedInner;
+                classDepth = savedDepth;
                 inAsync.pop();
             }
         }
@@ -519,8 +547,10 @@ public final class JavacAttribution {
                 accessible.clear();
             }
             int savedInner = innerBodyStart;
+            int savedDepth = classDepth;
             if (async != null) {
                 innerBodyStart = (int) positions.getStartPosition(cu, lambda.getBody());
+                classDepth = 0;
                 recordLambdaResult(async, new TreePath(getCurrentPath(), lambda));
             }
             inAsync.push(active() || async != null);
@@ -528,6 +558,7 @@ public final class JavacAttribution {
                 return super.visitLambdaExpression(lambda, unused);
             } finally {
                 innerBodyStart = savedInner;
+                classDepth = savedDepth;
                 inAsync.pop();
             }
         }
@@ -536,43 +567,56 @@ public final class JavacAttribution {
         public Void visitClass(com.sun.source.tree.ClassTree tree, Void unused) {
             if (active()) {
                 Element element = trees.getElement(getCurrentPath());
-                if (element instanceof TypeElement type && type.getNestingKind() == javax.lang.model.element.NestingKind.LOCAL) {
-                    long end = positions.getEndPosition(cu, tree);
-                    if (end > 0) {
-                        localClasses.add(new Object[] {type, map.toOriginal((int) end - 1), bodyStart});
+                if (element instanceof TypeElement type
+                        && type.getNestingKind() == javax.lang.model.element.NestingKind.LOCAL) {
+                    if (classDepth == 0) {
+                        localClasses.add(new Object[] {type, bodyStart});
+                    }
+                    SemanticModel.TypeRename rename = renames.get(type);
+                    int name = rename == null ? -1 : findClassName(tree, type.getSimpleName().toString());
+                    if (name >= 0) {
+                        typeRenames.put(map.toOriginal(name), rename);
                     }
                 }
             }
-            return super.visitClass(tree, unused);
+            classDepth++;
+            try {
+                return super.visitClass(tree, unused);
+            } finally {
+                classDepth--;
+            }
         }
 
-        @Override
-        public Void visitNewClass(com.sun.source.tree.NewClassTree tree, Void unused) {
-            if (active() && trees.getElement(getCurrentPath()) instanceof ExecutableElement constructor) {
-                recordOverloadedLambdas(constructor, tree.getArguments(), null);
-            }
-            return super.visitNewClass(tree, unused);
-        }
-
-        /** The lambdas among the arguments of an invocation of a method or constructor that has an overload. */
-        private void recordOverloadedLambdas(ExecutableElement invoked, List<? extends ExpressionTree> arguments,
-                                             TypeMirror receiver) {
-            List<LambdaExpressionTree> lambdas = new ArrayList<>();
-            for (ExpressionTree a : arguments) {
-                ExpressionTree e = a;
-                while (e instanceof com.sun.source.tree.ParenthesizedTree p) {
-                    e = p.getExpression();
+        /** The derived offset of the name of a class: the word after its {@code class}, {@code record}, ... keyword. */
+        private int findClassName(com.sun.source.tree.ClassTree tree, String name) {
+            int i = (int) positions.getStartPosition(cu, tree);
+            int limit = (int) Math.min(positions.getEndPosition(cu, tree), derived.length());
+            boolean keyword = false;
+            while (i >= 0 && i < limit) {
+                char c = derived.charAt(i);
+                if (derived.startsWith("//", i)) {
+                    int eol = derived.indexOf((char) 10, i);
+                    i = eol < 0 ? limit : eol + 1;
+                } else if (derived.startsWith("/*", i)) {
+                    int close = derived.indexOf("*/", i + 2);
+                    i = close < 0 ? limit : close + 2;
+                } else if (Character.isJavaIdentifierStart(c)) {
+                    int j = i;
+                    while (j < limit && Character.isJavaIdentifierPart(derived.charAt(j))) {
+                        j++;
+                    }
+                    String word = derived.substring(i, j);
+                    if (keyword && word.equals(name)) {
+                        return i;
+                    }
+                    keyword = (word.equals("class") || word.equals("interface") || word.equals("enum")
+                            || word.equals("record")) && (i == 0 || derived.charAt(i - 1) != (char) 64);
+                    i = j;
+                } else {
+                    i++;
                 }
-                if (e instanceof LambdaExpressionTree l) {
-                    lambdas.add(l);
-                }
             }
-            if (lambdas.isEmpty() || !hasOverload(invoked, arguments.size(), receiver)) {
-                return;
-            }
-            for (LambdaExpressionTree l : lambdas) {
-                overloadedLambdas.add(range(l));
-            }
+            return -1;
         }
 
         /** The types whose members named like the invoked one can be what a call of it means. */
@@ -593,22 +637,6 @@ public final class JavacAttribution {
             return sites;
         }
 
-        private boolean hasOverload(ExecutableElement invoked, int arguments, TypeMirror receiver) {
-            for (TypeElement site : callSites(invoked, receiver, getCurrentPath())) {
-                for (Element other : elements.getAllMembers(site)) {
-                    if (other instanceof ExecutableElement o && o.getKind() == invoked.getKind()
-                            && o.getSimpleName().equals(invoked.getSimpleName()) && !o.equals(invoked)
-                            && (o.getParameters().size() == arguments || o.isVarArgs() || invoked.isVarArgs())
-                            && !(o.getEnclosingElement() instanceof TypeElement ot
-                                    && invoked.getEnclosingElement() instanceof TypeElement it
-                                    && (elements.overrides(o, invoked, ot) || elements.overrides(invoked, o, it)
-                                    || elements.overrides(o, invoked, site) || elements.overrides(invoked, o, site)))) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
 
         /** The {@code T} of the {@code CompletableFuture<T>} that the functional interface of the lambda returns. */
         private void recordLambdaResult(AsyncMethod lambda, TreePath path) {
@@ -684,6 +712,10 @@ public final class JavacAttribution {
                     if (element.getKind() != ElementKind.PACKAGE) {
                         typeUses.add(new Object[] {element, bodyStart});
                     }
+                    SemanticModel.TypeRename rename = renames.get(element);
+                    if (rename != null) {
+                        typeRenames.put(original(identifier), rename);
+                    }
                 }
                 if (isConstant(element)) {
                     constantNames.add(range(identifier));
@@ -716,12 +748,6 @@ public final class JavacAttribution {
         @Override
         public Void visitMethodInvocation(MethodInvocationTree invocation, Void unused) {
             Element method = trees.getElement(getCurrentPath());
-            if (active() && method instanceof ExecutableElement invoked) {
-                TypeMirror receiver = invocation.getMethodSelect() instanceof MemberSelectTree select
-                        ? trees.getTypeMirror(new TreePath(new TreePath(getCurrentPath(), select), select.getExpression()))
-                        : null;
-                recordOverloadedLambdas(invoked, invocation.getArguments(), receiver);
-            }
             if (method != null && method.getSimpleName().contentEquals("await")
                     && method.getEnclosingElement() instanceof TypeElement owner
                     && owner.getQualifiedName().contentEquals(Desugarer.HELPER_CLASS)) {
@@ -807,7 +833,8 @@ public final class JavacAttribution {
         }
 
         private Optional<String> print(TypeMirror type) {
-            return TypePrinter.print(type, this::isAccessible, this::isNameableLocal);
+            return TypePrinter.print(type, this::isAccessible, this::isNameableLocal,
+                    e -> renames.containsKey(e) ? renames.get(e).name() : e.getSimpleName().toString());
         }
 
         /** The type a multi-catch parameter is kept as, as {@link #printVariableType} prints it. */

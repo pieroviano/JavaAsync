@@ -374,19 +374,75 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void aLocalClassThatUsesAVariableOfTheFrameIsNotSupported() {
-        assertEquals(List.of("JA9004 3 s"), codes("""
+    void aLocalClassThatUsesAVariableOfTheFrameIsSupported() {
+        assertEquals(List.of(), codes("""
                 async CompletableFuture<Void> m() {
                     String s = "x";
                     class Local { String g() { return s; } }
+                    new Local().g();
                     await f();
                 }
                 """));
     }
 
     @Test
-    void twoLocalClassesOfTheSameNameAreNotSupported() {
-        assertEquals(List.of("JA9004 3 Local", "JA9004 7 Local"), codes("""
+    void aLocalClassThatCopiesAVariableAndExtendsAClassIsNotSupported() {
+        assertEquals(List.of("JA9004 4 s"), codes("""
+                static class Base { }
+                async CompletableFuture<Void> m() {
+                    String s = "x";
+                    class Local extends Base { String g() { return s; } }
+                    await f();
+                }
+                """));
+    }
+
+    @Test
+    void aLocalClassThatCopiesAVariableAndIsNamedInALambdaIsNotSupported() {
+        assertEquals(List.of("JA9004 4 Local"), codes("""
+                async CompletableFuture<Void> m() {
+                    String s = "x";
+                    class Local { String g() { return s; } }
+                    Runnable r = () -> new Local();
+                    await f();
+                }
+                """));
+        assertEquals(List.of("JA9004 4 Local"), codes("""
+                async CompletableFuture<Void> m() {
+                    String s = "x";
+                    class Local { String g() { return s; } }
+                    class Other { Object o() { return new Local(); } }
+                    await f();
+                }
+                """));
+        assertEquals(List.of("JA9004 5 Sub"), codes("""
+                async CompletableFuture<Void> m() {
+                    String s = "x";
+                    class Local { String g() { return s; } }
+                    class Sub extends Local { Sub() { } }
+                    Runnable r = () -> new Sub();
+                    await f();
+                }
+                """));
+    }
+
+    @Test
+    void aLocalClassThatUsesAVariableInThisCallArgumentsIsNotSupported() {
+        assertEquals(List.of("JA9004 5 s"), codes("""
+                async CompletableFuture<Void> m() {
+                    String s = "x";
+                    class Local {
+                        Local(String a) { }
+                        Local() { this(s); }
+                    }
+                    await f();
+                }
+                """));
+    }
+
+    @Test
+    void twoLocalClassesOfTheSameNameAreSupported() {
+        assertEquals(List.of(), codes("""
                 async CompletableFuture<Void> m() {
                     {
                         class Local { }
@@ -423,8 +479,8 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void aCaptureAfterAnAssignmentWhereTheCopyCannotBeTakenInPlaceIsNotSupported() {
-        assertEquals(List.of("JA9007 4 x"), codes("""
+    void aCaptureAfterAnAssignmentInACastOperandIsSupported() {
+        assertEquals(List.of(), codes("""
                 async CompletableFuture<String> m() {
                     String x;
                     await f();
@@ -519,8 +575,8 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void aLocalClassThatHidesAnotherTypeOfTheSameNameIsNotSupported() {
-        assertEquals(List.of("JA9004 5 Foo"), codes("""
+    void aLocalClassThatHidesAnotherTypeOfTheSameNameIsSupported() {
+        assertEquals(List.of(), codes("""
                 static class Foo { String s() { return "member"; } }
                 async CompletableFuture<String> m() {
                     String a = new Foo().s();
@@ -532,8 +588,8 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void aCaptureOfAVariableThatTheArgumentsOfAnAnonymousClassAssignIsNotSupported() {
-        assertEquals(List.of("JA9007 5 x"), codes("""
+    void aCaptureOfAVariableThatTheArgumentsOfAnAnonymousClassAssignIsSupported() {
+        assertEquals(List.of(), codes("""
                 static class Base { Base(String s) { } }
                 async CompletableFuture<String> m() {
                     String x;
@@ -545,8 +601,8 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void aLambdaInACallWithOverloadsAfterAnAssignmentIsNotSupported() {
-        assertEquals(List.of("JA9007 6 x"), codes("""
+    void aLambdaInACallWithOverloadsAfterAnAssignmentIsSupported() {
+        assertEquals(List.of(), codes("""
                 static String run(Runnable r) { return "r"; }
                 static String run(java.util.concurrent.Callable<String> c) { return "c"; }
                 async CompletableFuture<String> m() {
@@ -558,8 +614,8 @@ class AsyncDiagnosticsTest {
     }
 
     @Test
-    void anAnonymousClassAsAStatementAfterAnAssignmentIsNotSupported() {
-        assertEquals(List.of("JA9007 5 x"), codes("""
+    void anAnonymousClassAsAStatementAfterAnAssignmentIsSupported() {
+        assertEquals(List.of(), codes("""
                 static class Base { Base(String s) { } }
                 async CompletableFuture<String> m() {
                     String x;

@@ -227,7 +227,7 @@ class ServerTest {
 
                     public async CompletableFuture<Void> m() {
                         String s = "x";
-                        class Local { String g() { return s; } }
+                        class Local extends Object { String g() { return s; } }
                         await b();
                     }
                 }
@@ -272,7 +272,7 @@ class ServerTest {
 
                 public async CompletableFuture<Void> m() {
                     String s = "x";
-                    class Local { String g() { return s; } }
+                    class Local extends Object { String g() { return s; } }
                     await b();
                 }
             }

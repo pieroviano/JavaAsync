@@ -132,7 +132,7 @@ class LiftedRestrictionsEditorTest {
         open("""
                     public async CompletableFuture<String> run() {
                         String s = await load("x");
-                        class Local {
+                        class Local extends Object {
                             String g() {
                                 return s;
                             }

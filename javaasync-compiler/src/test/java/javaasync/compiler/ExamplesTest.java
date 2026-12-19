@@ -189,6 +189,16 @@ class ExamplesTest {
     }
 
     @Test
+    void localTypesAndCaptures() throws Exception {
+        java.util.function.Function<String, CompletableFuture<String>> fetch =
+                k -> CompletableFuture.supplyAsync(() -> k + k);
+        Object types = create("examples.features.LocalTypes", fetch);
+        assertEquals(List.of("0:aa", "1:bb"), await(types, "labels", List.of("a", "b")));
+        assertEquals("first kk, second kk, member, local", await(types, "sameNames", "k"));
+        assertEquals("hello kk from kk", await(types, "greeting", "k"));
+    }
+
+    @Test
     void awaitOnExecutorAlwaysContinuesThere() throws Exception {
         ExecutorService ui = Executors.newSingleThreadExecutor(r -> new Thread(r, "ui"));
         try {

@@ -31,6 +31,10 @@ public final class SemanticModel {
     public record Kept(String type, String cast) {
     }
 
+    /** A local class that is renamed: {@code id} tells the classes apart, {@code name} is the new simple name. */
+    public record TypeRename(int id, String name) {
+    }
+
     /** The {@code T} of the {@code CompletableFuture<T>} an async lambda returns, and whether it is {@code Void}. */
     public record LambdaResult(Optional<String> type, boolean isVoid) {
     }
@@ -46,17 +50,15 @@ public final class SemanticModel {
     private final Map<Integer, Kept> awaitKept;
     private final Map<Long, Kept> expressionKept;
     private final Set<Long> unreachableReceivers;
-    private final Set<Long> overloadedLambdas;
-    private final Set<Integer> shadowedLocalClasses;
+    private final Map<Integer, TypeRename> typeRenames;
 
     SemanticModel(Map<Integer, Optional<String>> awaitTypes, Map<Integer, Variable> declarations,
                   Map<Integer, Variable> references, Map<Long, Optional<String>> expressionTypes, Set<Long> typeNames,
                   Map<Long, Optional<String>> iterableElementTypes, Set<Long> constantNames,
                   Map<Integer, LambdaResult> lambdaResults, Map<Integer, Kept> awaitKept,
                   Map<Long, Kept> expressionKept, Set<Long> unreachableReceivers,
-                  Set<Long> overloadedLambdas, Set<Integer> shadowedLocalClasses) {
-        this.overloadedLambdas = overloadedLambdas;
-        this.shadowedLocalClasses = shadowedLocalClasses;
+                  Map<Integer, TypeRename> typeRenames) {
+        this.typeRenames = typeRenames;
         this.awaitKept = awaitKept;
         this.expressionKept = expressionKept;
         this.unreachableReceivers = unreachableReceivers;
@@ -155,19 +157,12 @@ public final class SemanticModel {
     }
 
     /**
-     * Whether the lambda is an argument of a method or constructor that has an overload of the same arity: a lambda
-     * in a conditional operand there would no longer count when javac picks the most specific overload.
+     * The new name of a local class, if it must have one when it is moved to the top of its async body, because
+     * another type there has the same simple name: for the token that declares it and for every identifier that javac
+     * resolved to it. Null for any other token.
      */
-    public boolean isOverloadedArgument(ParserRuleContext lambda) {
-        return overloadedLambdas.contains(range(lambda));
-    }
-
-    /**
-     * Whether a simple name that the local class declared ending at this offset (its closing brace) has is, elsewhere in
-     * the async body, the name of another type: moving the class to the top of the body would change that meaning.
-     */
-    public boolean isShadowingLocalClass(int closingBraceOffset) {
-        return shadowedLocalClasses.contains(closingBraceOffset);
+    public TypeRename typeRename(Token identifier) {
+        return typeRenames.get(identifier.getStartIndex());
     }
 
     /** For the expression of an enhanced for over an {@code Iterable<E>}: {@code E}. Null for arrays. */

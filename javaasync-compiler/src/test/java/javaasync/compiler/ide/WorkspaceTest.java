@@ -515,7 +515,7 @@ class WorkspaceTest {
                     async CompletableFuture<String> m() {
                         Object o = new Object() { String s = "x"; };
                         String c = "x";
-                        class Local { String g() { return c; } }
+                        class Local extends Object { String g() { return c; } }
                         return await CompletableFuture.completedFuture("x");
                     }
                 }

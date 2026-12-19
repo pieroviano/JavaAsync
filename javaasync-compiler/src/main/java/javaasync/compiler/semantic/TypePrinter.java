@@ -6,6 +6,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import javax.lang.model.element.NestingKind;
 import javax.lang.model.element.TypeElement;
@@ -28,13 +29,14 @@ final class TypePrinter {
     }
 
     static Optional<String> print(TypeMirror type, Predicate<TypeElement> accessible,
-                                  Predicate<TypeElement> nameableLocal) {
-        return print(type, new Context(accessible, nameableLocal, Collections.newSetFromMap(new IdentityHashMap<>())));
+                                  Predicate<TypeElement> nameableLocal, Function<TypeElement, String> localName) {
+        return print(type, new Context(accessible, nameableLocal, localName,
+                Collections.newSetFromMap(new IdentityHashMap<>())));
     }
 
     /** The accessibility test, and the captures being printed. */
     private record Context(Predicate<TypeElement> accessible, Predicate<TypeElement> nameableLocal,
-                           Set<TypeMirror> printing) {
+                           Function<TypeElement, String> localName, Set<TypeMirror> printing) {
     }
 
     private static Optional<String> print(TypeMirror type, Context context) {
@@ -76,7 +78,7 @@ final class TypePrinter {
             return Optional.empty();
         }
         // A local class that the async method declares is written by its simple name.
-        StringBuilder sb = new StringBuilder(local ? element.getSimpleName() : element.getQualifiedName());
+        StringBuilder sb = new StringBuilder(local ? context.localName().apply(element) : element.getQualifiedName());
         if (!type.getTypeArguments().isEmpty()) {
             List<String> args = new ArrayList<>();
             for (TypeMirror arg : type.getTypeArguments()) {

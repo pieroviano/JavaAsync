@@ -63,6 +63,11 @@ public final class StateMachineGenerator {
     /** Around the source line that a line of the text of a nested lambda comes from; not expected in source. */
     private static final char LINE_OPEN = '\uFFFE';
     private static final char LINE_CLOSE = '\uFFFD';
+    /** Around an assignment that a lambda of the same text captures: {@code OPEN id CLOSE ... END id CLOSE}. */
+    private static final char COPY_OPEN = '\uFFFC';
+    private static final char COPY_END = '\uFFFB';
+    private static final char COPY_CLOSE = '\uFFFA';
+    private static final Pattern COPY_MARK = Pattern.compile("([\uFFFC\uFFFB])(\\d+)(p?)\uFFFA");
     private static final Pattern LINE_MARK = Pattern.compile("\uFFFE(\\d+)\uFFFD");
     private static final Set<String> ASSIGNMENT_OPERATORS =
             Set.of("=", "+=", "-=", "*=", "/=", "&=", "|=", "^=", ">>=", ">>>=", "<<=", "%=");
@@ -133,8 +138,17 @@ public final class StateMachineGenerator {
     private int renderId;
     /** More than 0 while a local class that is moved before the frame is rendered. */
     private int localClassDepth;
-    private final Set<String> localTypes = new HashSet<>();
-    private final java.util.ArrayDeque<InlineCapture> inlineCaptures = new java.util.ArrayDeque<>();
+    /** The names of the local classes that copy variables of the frame, or extend one that does. */
+    private final Set<String> capturingTypes = new HashSet<>();
+    /** The ids of the renamed local classes that this body moves, and the new names of their constructors. */
+    private final Set<Integer> renamedTypes = new HashSet<>();
+    private final Map<Integer, String> constructorNames = new HashMap<>();
+    /** By variable: the supplier, declared before the local classes, that reads it from the frame. */
+    private final Map<Integer, String> suppliers = new LinkedHashMap<>();
+    /** Statements that set the suppliers once the frame exists. */
+    private final List<String> frameSetup = new ArrayList<>();
+    /** By variable: the field of the local class being rendered that holds its copy. */
+    private Map<Integer, String> classCaptures = Map.of();
     private final CommonTokenStream tokens;
     private final String nl;
     private final String stateIndent;
@@ -144,8 +158,11 @@ public final class StateMachineGenerator {
     private final Map<Integer, TerminalNode> terminals = new HashMap<>();
     private final Set<Integer> assignedVariables = new HashSet<>();
     private final Set<Integer> assignmentTokens = new HashSet<>();
-    private final Set<Integer> reportedCaptures = new HashSet<>();
+    /** The assignments {@code x = e} of a variable, outside lambdas and classes, by their expression. */
+    private final Map<BinaryOperatorExpressionContext, Variable> simpleAssignments = new LinkedHashMap<>();
     private final Map<Integer, List<Replacement>> replacements = new HashMap<>();
+    private final Set<Replacement> suppressed = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private boolean copyRender;
 
     private final List<String> fields = new ArrayList<>();
     private final List<Integer> fieldLines = new ArrayList<>(); // the source line of each field
@@ -292,7 +309,7 @@ public final class StateMachineGenerator {
         registerJumpRewrites();
         registerYieldRewrites();
         registerBindingHoists();
-        registerCaptureWrappers();
+        registerAssignmentCopies();
         registerNestedLambdas();
 
         begin(label());
@@ -370,7 +387,7 @@ public final class StateMachineGenerator {
         StringBuilder sb = new StringBuilder();
         for (int i = m.declaration().getStart().getTokenIndex(); i < m.body().getStart().getTokenIndex(); i++) {
             if (!removed.contains(i)) {
-                sb.append(tokens.get(i).getText());
+                sb.append(tokenText(tokens.get(i)));
             }
         }
         return sb.toString();
@@ -546,6 +563,9 @@ public final class StateMachineGenerator {
         }
         b.line(i1 + "}");
         b.line(i1 + "final $Frame $frame = new $Frame();");
+        for (String setup : frameSetup) {
+            b.line(i1 + setup);
+        }
         for (String p : parameterNames) {
             b.line(i1 + "$frame." + p + " = " + p + ';');
         }
@@ -795,11 +815,22 @@ public final class StateMachineGenerator {
      * A local class declared in a block that is lowered cannot stay where it is: the states are separate blocks. It is
      * declared before the frame, with the constants, where the frame's fields and every state can name it. There it
      * can use only what is in scope there: constants, the parameters and the variables of the body around a lambda.
+     *
+     * <p>A variable that the frame keeps, and the class uses, is copied when an instance is created, as Java copies a
+     * captured variable: the class gets a blank final field, which an instance initializer fills from the frame, through
+     * a supplier that is declared before the class (the frame does not exist there yet) and set once the frame does.
+     * That is exact where the creation happens in the body itself, so where the frame still holds the value of the
+     * block that the class was declared in; the other cases are reported.
+     *
+     * <p>A class whose simple name is also that of another type of the body gets a name of its own, by javac's
+     * symbol resolution, wherever it is named.
      */
     private void localType(JavaAsyncParser.LocalTypeDeclarationContext d) {
         Token name = typeName(d);
+        JavaAsyncParser.ClassDeclarationContext cls = d.classDeclaration();
         int from = d.getStart().getStartIndex();
         int to = d.getStop().getStopIndex();
+        Map<Integer, Variable> captured = new LinkedHashMap<>();
         for (int i = d.getStart().getTokenIndex(); i <= d.getStop().getTokenIndex(); i++) {
             Token t = tokens.get(i);
             Variable v = t.getChannel() == Token.DEFAULT_CHANNEL ? model.reference(t) : null;
@@ -808,25 +839,59 @@ public final class StateMachineGenerator {
             }
             boolean visibleBeforeFrame = !declaredHere(v) || constants.containsKey(v.id())
                     || v.kind() == ElementKind.PARAMETER;
-            if (!visibleBeforeFrame) {
+            if (visibleBeforeFrame) {
+                continue;
+            }
+            String problem = capturedProblem(cls, v, terminals.get(i));
+            if (problem != null) {
                 error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, t, "local class '" + name.getText() + "' uses the local"
-                        + " variable '" + v.name() + "', which the state machine keeps in its frame; a local class in"
-                        + " an async method can use only constants and parameters of the method");
+                        + " variable '" + v.name() + "', which the state machine keeps in its frame, and " + problem);
+                return;
+            }
+            captured.putIfAbsent(v.id(), v);
+        }
+        boolean extendsCapturing = cls != null && cls.EXTENDS() != null
+                && capturingTypes.contains(cls.typeType().getText());
+        if (!captured.isEmpty() || extendsCapturing) {
+            capturingTypes.add(name.getText());
+            Token use = mentionInsideCode(name.getText());
+            if (use != null) {
+                error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, use, "local class '" + name.getText() + "' takes the value"
+                        + " of the variables it uses from the frame when an instance is created, which is right only"
+                        + " in the async body itself: it is named inside a lambda or a class, where an instance"
+                        + " would take the value the frame holds then, not the one the lambda or class captured");
                 return;
             }
         }
-        if (!localTypes.add(name.getText()) || anotherLocalType(d, name.getText())) {
-            error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, name, "another local class named '" + name.getText()
-                    + "' is declared in this async method; the declarations of both are moved out of their blocks,"
-                    + " so the names must differ");
-            return;
+        SemanticModel.TypeRename rename = model.typeRename(name);
+        if (rename != null) {
+            renamedTypes.add(rename.id());
+            collectConstructorNames(d, rename.name());
         }
-        if (model.isShadowingLocalClass(to)) {
-            error(DiagnosticCode.LOCAL_TYPE_IN_ASYNC, name, "the name of local class '" + name.getText() + "' is also"
-                    + " the name of another type used in this async method; the class is moved to the top of the"
-                    + " method, where that name would mean the local class everywhere, so the names must differ");
-            return;
+        Map<Integer, String> fieldNames = new LinkedHashMap<>();
+        StringBuilder declarations = new StringBuilder();
+        StringBuilder initializer = new StringBuilder();
+        for (Variable v : captured.values()) {
+            String supplier = suppliers.computeIfAbsent(v.id(), id -> {
+                String g = v.name() + "$g" + snapshots++ + suffix;
+                constantLines.add(name.getLine());
+                constantDeclarations.add("final java.util.concurrent.atomic.AtomicReference<java.util.function.Supplier<"
+                        + boxed(hoistedTypes.get(id)) + ">> " + g + " = new java.util.concurrent.atomic.AtomicReference<>();");
+                frameSetup.add(g + ".set(() -> $frame." + hoisted.get(id) + ");");
+                return g;
+            });
+            String f = v.name() + "$f" + snapshots++ + suffix;
+            fieldNames.put(v.id(), f);
+            declarations.append("final ").append(hoistedTypes.get(v.id())).append(' ').append(f).append("; ");
+            initializer.append(f).append(" = ").append(supplier).append(".get().get(); ");
         }
+        if (!captured.isEmpty()) {
+            int open = cls.classBody().getStart().getTokenIndex();
+            String opening = "{ " + declarations + "{ " + initializer + "}";
+            replacements.computeIfAbsent(open, k -> new ArrayList<>()).add(new Replacement(open, true, () -> opening));
+        }
+        Map<Integer, String> savedCaptures = classCaptures;
+        classCaptures = fieldNames;
         localClassDepth++;
         try {
             localClassLines.add(constantDeclarations.size());
@@ -835,7 +900,94 @@ public final class StateMachineGenerator {
             constantDeclarations.add(render(d) + LINE_OPEN + d.getStop().getLine() + LINE_CLOSE);
         } finally {
             localClassDepth--;
+            classCaptures = savedCaptures;
         }
+    }
+
+    /** Why the class cannot take a copy of the variable at the reference, or null if it can. */
+    private String capturedProblem(JavaAsyncParser.ClassDeclarationContext cls, Variable v, TerminalNode reference) {
+        if (cls == null) {
+            return "a local record, enum or interface cannot capture a variable";
+        }
+        if (!hoisted.containsKey(v.id()) || casts.containsKey(v.id())) {
+            return "its type is not one that a field can hold as it is";
+        }
+        if (cls.EXTENDS() != null) {
+            return "it extends a class: the constructor of that class runs before the copy is taken, and could"
+                    + " reach the variable through a method that the class overrides";
+        }
+        for (ParseTree p = reference == null ? null : reference.getParent(); p != null && p != cls;
+                p = p.getParent()) {
+            if (p instanceof JavaAsyncParser.MethodCallContext call && (call.THIS() != null || call.SUPER() != null)) {
+                return "the variable is used in the arguments of 'this(...)' or 'super(...)', which run before the"
+                        + " copy is taken";
+            }
+        }
+        return null;
+    }
+
+    /** The first token inside a lambda or class body of the async body that names the type, or null. */
+    private Token mentionInsideCode(String type) {
+        for (int i = method.body().getStart().getTokenIndex(); i <= method.body().getStop().getTokenIndex(); i++) {
+            Token t = tokens.get(i);
+            TerminalNode node = terminals.get(i);
+            if (t.getType() == JavaAsyncLexer.IDENTIFIER && t.getText().equals(type) && node != null
+                    && isCaptured(node) && !isConstructorName(node)) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isConstructorName(TerminalNode node) {
+        return node.getParent() instanceof JavaAsyncParser.IdentifierContext id
+                && (id.getParent() instanceof JavaAsyncParser.ConstructorDeclarationContext
+                || id.getParent() instanceof JavaAsyncParser.CompactConstructorDeclarationContext);
+    }
+
+    /** The constructors of a renamed class are named like it: they are not found by javac's resolution. */
+    private void collectConstructorNames(JavaAsyncParser.LocalTypeDeclarationContext d, String name) {
+        List<ParseTree> members = new ArrayList<>();
+        if (d.classDeclaration() != null) {
+            members.addAll(d.classDeclaration().classBody().children);
+        } else if (d.recordDeclaration() != null) {
+            members.addAll(d.recordDeclaration().recordBody().children);
+        } else if (d.enumDeclaration() != null && d.enumDeclaration().enumBodyDeclarations() != null) {
+            members.addAll(d.enumDeclaration().enumBodyDeclarations().children);
+        }
+        for (ParseTree m : members) {
+            if (m instanceof JavaAsyncParser.CompactConstructorDeclarationContext c) {
+                constructorNames.put(c.identifier().getStart().getTokenIndex(), name);
+            } else if (m instanceof JavaAsyncParser.ClassBodyDeclarationContext cbd && cbd.memberDeclaration() != null) {
+                JavaAsyncParser.ConstructorDeclarationContext c = cbd.memberDeclaration().constructorDeclaration();
+                if (c == null && cbd.memberDeclaration().genericConstructorDeclaration() != null) {
+                    c = cbd.memberDeclaration().genericConstructorDeclaration().constructorDeclaration();
+                }
+                if (c != null) {
+                    constructorNames.put(c.identifier().getStart().getTokenIndex(), name);
+                }
+            }
+        }
+    }
+
+    /** Whether the type is a renamed local class of this body or of the body around it. */
+    private boolean isRenamed(int id) {
+        return renamedTypes.contains(id) || parent != null && parent.isRenamed(id);
+    }
+
+    /** The text of a token of the source: a renamed local class is written under its new name. */
+    private String tokenText(Token t) {
+        String constructor = constructorNames.get(t.getTokenIndex());
+        if (constructor != null) {
+            return constructor;
+        }
+        SemanticModel.TypeRename rename = t.getChannel() == Token.DEFAULT_CHANNEL ? model.typeRename(t) : null;
+        return rename != null && isRenamed(rename.id()) ? rename.name() : t.getText();
+    }
+
+    private static String boxed(String type) {
+        return UNBOXED.entrySet().stream().filter(e -> e.getValue().equals(type)).map(Map.Entry::getKey).findFirst()
+                .orElse(type);
     }
 
     private static Token typeName(JavaAsyncParser.LocalTypeDeclarationContext d) {
@@ -849,27 +1001,6 @@ public final class StateMachineGenerator {
             return d.recordDeclaration().identifier().getStart();
         }
         return d.enumDeclaration().identifier().getStart();
-    }
-
-    /** Whether the body has another local type of that name, outside the classes it declares or creates. */
-    private boolean anotherLocalType(JavaAsyncParser.LocalTypeDeclarationContext d, String name) {
-        boolean[] found = new boolean[1];
-        forEachNode(method.body(), node -> {
-            if (node instanceof JavaAsyncParser.LocalTypeDeclarationContext other && other != d
-                    && typeName(other).getText().equals(name) && !insideClassBody(other)) {
-                found[0] = true;
-            }
-        });
-        return found[0];
-    }
-
-    private boolean insideClassBody(ParseTree node) {
-        for (ParseTree c = node.getParent(); c != null && c != method.body(); c = c.getParent()) {
-            if (c instanceof JavaAsyncParser.ClassBodyContext) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private void declaration(JavaAsyncParser.LocalVariableDeclarationContext d) {
@@ -1426,7 +1557,7 @@ public final class StateMachineGenerator {
         }
         StringBuilder text = new StringBuilder();
         for (int i = start; i <= stop; i++) {
-            text.append(locals.getOrDefault(i, tokens.get(i).getText()));
+            text.append(locals.getOrDefault(i, tokenText(tokens.get(i))));
         }
         return "(" + sel + " instanceof " + text + checks + ")";
     }
@@ -2341,6 +2472,9 @@ public final class StateMachineGenerator {
             if (assigned) {
                 assignedVariables.add(v.id());
                 assignmentTokens.add(t.getSymbol().getTokenIndex());
+                if (parent instanceof BinaryOperatorExpressionContext b && b.bop.getText().equals("=")) {
+                    simpleAssignments.put(b, v);
+                }
             }
         }
     }
@@ -2416,7 +2550,7 @@ public final class StateMachineGenerator {
                 }
                 StringBuilder pattern = new StringBuilder();
                 for (int k = start; k <= stop; k++) {
-                    pattern.append(locals.getOrDefault(k, tokens.get(k).getText()));
+                    pattern.append(locals.getOrDefault(k, tokenText(tokens.get(k))));
                 }
                 return "(" + render(i.expression()) + " instanceof " + pattern + checks + ")";
             });
@@ -2486,7 +2620,7 @@ public final class StateMachineGenerator {
             renderId = savedId;
         }
         root.insertSnapshots();
-        return sb.toString();
+        return root.outer == null ? root.resolveCopies(sb.toString()) : sb.toString();
     }
 
     private void renderTokens(int start, int stop, int id, Map<Integer, String> snapshotNames, StringBuilder sb,
@@ -2502,6 +2636,8 @@ public final class StateMachineGenerator {
 
     private void renderTokenRange(int start, int stop, int id, Map<Integer, String> snapshotNames, StringBuilder sb,
                                   RenderRoot root) {
+        boolean copyRender = this.copyRender; // the text of an assignment: its own replacement is suppressed
+        this.copyRender = false;
         for (int i = start; i <= stop; ) {
             if (root != null) {
                 root.starts.put(i, sb.length());
@@ -2512,7 +2648,10 @@ public final class StateMachineGenerator {
             if (candidates != null) {
                 Replacement best = null;
                 for (Replacement r : candidates) {
-                    boolean whole = i == start && r.stop() == stop;
+                    boolean whole = i == start && r.stop() == stop && !copyRender;
+                    if (suppressed.contains(r)) {
+                        continue;
+                    }
                     if (r.stop() <= stop && (!whole || r.self()) && (best == null || r.stop() > best.stop())) {
                         best = r;
                     }
@@ -2554,6 +2693,9 @@ public final class StateMachineGenerator {
         final Map<Integer, Integer> ends = new HashMap<>();
         final Map<ParserRuleContext, List<String>> snapshots = new LinkedHashMap<>();
         final Map<String, String> names = new HashMap<>();
+        /** For the outermost text: the variables it assigns, and the copies that its lambdas read of them. */
+        final Set<Integer> assigned = new HashSet<>();
+        final Map<Integer, String> copies = new HashMap<>();
         /** The text that this one is rendered inside of, as the replacement of one of its tokens, or null. */
         final RenderRoot outer;
         /** Hoisted pattern bindings declared in this text: their local is in scope where the source uses them. */
@@ -2595,6 +2737,24 @@ public final class StateMachineGenerator {
             });
         }
 
+        /** Turns the marks of assignments into the copies that were asked for, and removes the others. */
+        String resolveCopies(String text) {
+            if (text.indexOf(COPY_OPEN) < 0) {
+                return text;
+            }
+            java.util.regex.Matcher m = COPY_MARK.matcher(text);
+            StringBuilder out = new StringBuilder();
+            while (m.find()) {
+                String name = copies.get(Integer.parseInt(m.group(2)));
+                boolean paren = !m.group(3).isEmpty();
+                String replacement = name == null ? ""
+                        : m.group(1).charAt(0) == COPY_OPEN ? (paren ? "(" : "") + name + " = " : paren ? ")" : "";
+                m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(replacement));
+            }
+            m.appendTail(out);
+            return out.toString();
+        }
+
         void insertSnapshots() {
             // Insert from the end, so that the recorded positions stay valid; an end before a start at one position.
             List<Object[]> inserts = new ArrayList<>();
@@ -2617,90 +2777,51 @@ public final class StateMachineGenerator {
     }
 
     /**
-     * The copies of the variables that an outermost lambda or anonymous class captures, taken where it is created
-     * ({@code ((x$c = $frame.x) == x$c | true ? LAMBDA : null)}) for a variable that the statement assigns before:
-     * a blank final local, declared before the statement, assigned in evaluation order.
+     * A lambda or anonymous class that captures a variable which the same text assigns before it (the variable is
+     * effectively final, so that is the assignment of its value) reads a copy that the assignment itself takes: the
+     * assignment {@code x = e} becomes {@code (x$c = $frame.x = e)}, with {@code final T x$c;} declared before the
+     * statement. The copy is taken in evaluation order, and nothing around the lambda changes, so that its target type
+     * and the overload it selects are as in the source. Each assignment of the variable gets the copy, as each
+     * would in the source, so that {@code javac} checks the copy as it checks the variable. The assignments are
+     * marked while the text is rendered; the marks of those that no lambda needs are removed after.
      */
-    private final class InlineCapture {
-        final boolean allowed;
-        /** The tokens of the arguments of an anonymous class, which run before the copies could be taken. */
-        final int argumentsFrom;
-        final int argumentsTo;
-        final Map<Integer, String> names = new LinkedHashMap<>();
-        final List<String> assignments = new ArrayList<>();
-
-        InlineCapture(boolean allowed, int argumentsFrom, int argumentsTo) {
-            this.allowed = allowed;
-            this.argumentsFrom = argumentsFrom;
-            this.argumentsTo = argumentsTo;
-        }
-
-        /** Whether the creation arguments assign the variable: a copy taken first would have its old value. */
-        boolean assignsInArguments(Variable v) {
-            return argumentsTo > argumentsFrom && isAssignedBetween(v, argumentsFrom, argumentsTo);
-        }
-
-        String copy(Variable v, String field) {
-            return names.computeIfAbsent(v.id(), id -> {
-                String name = v.name() + "$c" + snapshots++ + suffix;
-                pendingSnapshots.add("final " + hoistedTypes.get(id) + " " + name + ";");
-                assignments.add("((" + name + " = $frame." + field + ") == " + name + ")");
-                return name;
-            });
-        }
-    }
-
-    /**
-     * Each lambda and anonymous class that is not inside another one: where it captures a variable that its
-     * statement assigns before, the copy is taken at the point where it is created.
-     */
-    private void registerCaptureWrappers() {
-        forEachNode(method.body(), node -> {
-            boolean lambda = node instanceof JavaAsyncParser.ExpressionLambdaContext;
-            boolean anonymous = node instanceof JavaAsyncParser.ObjectCreationExpressionContext o
-                    && o.creator().classCreatorRest() != null && o.creator().classCreatorRest().classBody() != null;
-            if ((lambda || anonymous) && !isCaptured(node)) {
-                ParserRuleContext ctx = (ParserRuleContext) node;
-                addReplacement(ctx, false, () -> wrapCaptures(ctx));
+    private void registerAssignmentCopies() {
+        simpleAssignments.forEach((assignment, v) -> {
+            if (!isCaptured(assignment)) {
+                Replacement[] own = new Replacement[1];
+                own[0] = new Replacement(assignment.getStop().getTokenIndex(), false,
+                        () -> assignmentCopy(assignment, v, own[0]));
+                replacements.computeIfAbsent(assignment.getStart().getTokenIndex(), k -> new ArrayList<>())
+                        .add(own[0]);
             }
         });
     }
 
-    private String wrapCaptures(ParserRuleContext ctx) {
-        RenderRoot root = renderRoot.outermost();
-        // A cast takes no conditional of lambdas; a loop would assign the blank final once more.
-        // The conditional keeps neither the target type of a lambda in an overloaded call, nor a statement expression.
-        boolean allowed = !(ctx.getParent() instanceof JavaAsyncParser.CastExpressionContext)
-                && !insideLoop(ctx, root.start, root.stop)
-                && !(ctx.getParent() instanceof StatementContext st && st.statementExpression == ctx)
-                && !(ctx instanceof JavaAsyncParser.ExpressionLambdaContext && model.isOverloadedArgument(ctx));
-        int argumentsTo = -1;
-        if (ctx instanceof JavaAsyncParser.ObjectCreationExpressionContext o) {
-            argumentsTo = o.creator().classCreatorRest().classBody().getStart().getTokenIndex();
-        }
-        InlineCapture inline = new InlineCapture(allowed, ctx.getStart().getTokenIndex(), argumentsTo);
-        inlineCaptures.push(inline);
+    private String assignmentCopy(BinaryOperatorExpressionContext assignment, Variable v, Replacement own) {
+        // Whatever else replaces the assignment as a whole still does, in its place.
+        suppressed.add(own);
+        copyRender = true;
         String text;
         try {
-            text = render(ctx.getStart().getTokenIndex(), ctx.getStop().getTokenIndex(), renderId);
+            text = render(assignment.getStart().getTokenIndex(), assignment.getStop().getTokenIndex(), renderId);
         } finally {
-            inlineCaptures.pop();
+            suppressed.remove(own);
+            copyRender = false;
         }
-        return inline.names.isEmpty() ? text
-                : "(" + String.join(" | ", inline.assignments) + " | true ? " + text + " : null)";
+        if (renderRoot == null || !hoisted.containsKey(v.id())) {
+            return text;
+        }
+        renderRoot.outermost().assigned.add(v.id());
+        String paren = isStatementExpression(assignment) ? "" : "p";
+        return COPY_OPEN + "" + v.id() + paren + COPY_CLOSE + text + COPY_END + v.id() + paren + COPY_CLOSE;
     }
 
-    /** Whether a loop, in the tokens from {@code start} to {@code stop}, contains the node. */
-    private static boolean insideLoop(ParserRuleContext node, int start, int stop) {
-        for (ParserRuleContext c = node.getParent(); c != null; c = c.getParent()) {
-            if (c.getStart().getTokenIndex() < start || c.getStop().getTokenIndex() > stop) {
-                return false;
-            }
-            if (c instanceof StatementContext st && (st.FOR() != null || st.WHILE() != null || st.DO() != null)) {
-                return true;
-            }
-        }
-        return false;
+    /** Whether the expression is a statement of its own, which cannot be parenthesized. */
+    private static boolean isStatementExpression(ParserRuleContext e) {
+        return e.getParent() instanceof StatementContext st && st.statementExpression == e
+                || e.getParent() instanceof JavaAsyncParser.ExpressionListContext l
+                && (l.getParent() instanceof JavaAsyncParser.ForInitContext
+                || l.getParent() instanceof JavaAsyncParser.ForControlContext);
     }
 
     /**
@@ -2768,6 +2889,9 @@ public final class StateMachineGenerator {
         if (constant != null) {
             return constant;
         }
+        if (localClassDepth > 0 && v != null && classCaptures.containsKey(v.id())) {
+            return classCaptures.get(v.id());
+        }
         if (localClassDepth > 0 && v != null && v.kind() == ElementKind.PARAMETER) {
             return t.getText(); // the class is declared before the frame, where the parameter is still in scope
         }
@@ -2775,7 +2899,7 @@ public final class StateMachineGenerator {
         if (field == null) {
             // The lines of a text block are its value: they are emitted as written, not re-indented.
             return t.getType() == JavaAsyncLexer.TEXT_BLOCK ? t.getText().replace("\n", "\n" + VERBATIM_LINE)
-                    : t.getText();
+                    : tokenText(t);
         }
         TerminalNode node = terminals.get(t.getTokenIndex());
         if (node == null || !isCaptured(node)) {
@@ -2792,19 +2916,14 @@ public final class StateMachineGenerator {
         if (inner != null) {
             return inner;
         }
-        // The copy below is taken before the code being rendered, so it must not assign the variable first: the
-        // copy is then taken where the lambda or class is created, when that point can be told.
-        if (renderRoot != null && isAssignedBetween(v, renderRoot.outermost().start, t.getTokenIndex())) {
-            InlineCapture inline = inlineCaptures.peek();
-            if (inline != null && inline.allowed && !inline.assignsInArguments(v)) {
-                return inline.copy(v, field);
-            }
-            if (reportedCaptures.add(v.id())) {
-                error(DiagnosticCode.CAPTURE_AFTER_ASSIGNMENT, t, "'" + v.name() + "' is captured here after it is"
-                        + " assigned in the same statement or expression, and the point where the copy is taken"
-                        + " cannot be told here (as a lambda in a call that has overloads, in the arguments of an"
-                        + " anonymous class, or in a statement expression); assign it in a statement of its own");
-            }
+        // The copy below is taken before the code being rendered. When this code assigns the variable first, the
+        // assignment takes the copy instead (see registerAssignmentCopies).
+        if (renderRoot != null && renderRoot.outermost().assigned.contains(v.id())) {
+            return renderRoot.outermost().copies.computeIfAbsent(v.id(), id -> {
+                String name = v.name() + "$c" + snapshots++ + suffix;
+                pendingSnapshots.add("final " + hoistedTypes.get(id) + " " + name + ";");
+                return name;
+            });
         }
         return snapshotNames.computeIfAbsent(v.id(), id -> {
             String name = v.name() + "$c" + snapshots++ + suffix;
@@ -2836,7 +2955,7 @@ public final class StateMachineGenerator {
     private String plainText(int start, int stop) {
         StringBuilder sb = new StringBuilder();
         for (int i = start; i <= stop; i++) {
-            sb.append(tokens.get(i).getText());
+            sb.append(tokenText(tokens.get(i)));
         }
         return sb.toString();
     }
