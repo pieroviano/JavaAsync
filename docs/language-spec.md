@@ -168,9 +168,21 @@ by name.
 - **Statements.** A statement that contains no `await` is copied. One that does is
   lowered into states: `if`, `while`, `do`, `for`, enhanced `for` (arrays and
   `Iterable`s), labeled statements, `break`/`continue`, `switch` statements (colon
-  and arrow forms, with fallthrough), blocks, `try`/`catch`/`finally` and
-  try-with-resources. A `return`, `break` or `continue` inside copied code that
+  and arrow forms, with fallthrough, pattern and `null` labels), `assert`, blocks,
+  `try`/`catch`/`finally` and try-with-resources. A `return`, `break` or `continue` inside copied code that
   leaves it becomes a jump.
+- **Switch.** A `switch` with `await` is lowered into states. If its labels are constants, a Java
+  `switch` picks the state: for a switch expression it is itself a switch expression, so
+  that `javac` adds what an exhaustive switch without `default` throws. A switch with
+  pattern or `null` labels or guards copies the selector to a frame field and tests the
+  labels in order (`instanceof` for patterns, `&&` for guards, which may contain
+  `await`). Without `case null`, a `null` selector throws `NullPointerException`; a switch
+  that matches nothing throws `MatchException`. A switch expression keeps its value in a
+  temporary typed by `javac`; `yield` stores into it, leaving through the `finally`
+  blocks it crosses. `await` may be in the selector, the guards, the rule bodies and the
+  `yield` values.
+- **Assert.** `assert c : m;` with `await` reads the assertion status of the class once
+  (`assert flag = true;`), then evaluates `c`, and `m` only if `c` is false.
 - **Expressions (evaluation order).** `await` may appear in any operand. Operands
   evaluated before an `await` are saved in temporaries typed by `javac`, unless
   evaluating them later cannot be observed (literals, `this`, type names, lambdas,
@@ -189,17 +201,16 @@ by name.
   exceptionally.
 - **Captures.** A lambda or anonymous class that uses a frame variable reads a copy
   made where it is created, because one field serves all iterations of a loop.
-- **Pattern variables** of `x instanceof T v` become frame fields like other
-  locals.
+- **Pattern variables** of `x instanceof T v` and of the patterns of a lowered `switch`
+  become frame fields like other locals.
 
 Temporary restrictions, each reported rather than miscompiled:
 
 | Restriction | Code |
 |---|---|
-| No `await` in a switch expression, an `assert` statement or a `yield`, and no pattern or `null` labels in a `switch` statement that contains `await` | JA9001 |
 | No local class declarations in a block that contains `await`, and no async method inside another async method's body | JA9004 |
 | Variables and values kept across `await` need a type that can be written in source in the method (not an anonymous class, an intersection type or a class that is not accessible there) | JA9005 |
-| A variable of a record pattern or a `switch` pattern is used only in the statement or expression part that declares it, without `await` in between | JA9006 |
+| A variable of a record pattern in `instanceof`, or of a pattern in a `switch` that contains no `await`, is used only in the statement or expression part that declares it, without `await` in between | JA9006 |
 | A lambda or class body in a method with `await` does not capture a variable that the same statement or expression assigns before it, where the variable is kept across `await` and no inner statement holds the lambda | JA9007 |
 
 A local constant variable (`final int K = 1;`) stays a constant: it is declared
@@ -216,4 +227,4 @@ for them, as in Java.
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
 | JA1001–JA1011 | Async/await rules, sections 3–4 |
-| JA9001, JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9002 and JA9003 are retired) |
+| JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired) |

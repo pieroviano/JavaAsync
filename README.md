@@ -24,12 +24,12 @@ Version 0.1.0, the first release. See the
 
 | Works | Not yet |
 |---|---|
-| `await` in any expression, preserving Java's evaluation order, and in `if`, loops, `switch` statements, labeled blocks, `try`/`catch`/`finally` and try-with-resources | `await` in switch expressions and `assert`; pattern switches and record patterns around `await` |
+| `await` in any expression, preserving Java's evaluation order, and in `if`, loops, `switch` statements, labeled blocks, `try`/`catch`/`finally` and try-with-resources | record-pattern variables used across `await` |
 | Type checking through `javac`, with errors reported at `.jasync` positions | Async lambdas |
 | Awaiting any `CompletionStage`; async methods in classes, interfaces, enums and records; generic and static methods | Interrupting the method body when its future is cancelled ([why](docs/interop.md#cancellation)) |
 | Files without async methods are copied unchanged, byte for byte | A Maven or Gradle plugin |
 
-Unsupported constructs are reported as errors (`JA9001`, `JA9004`–`JA9007`; see
+Unsupported constructs are reported as errors (`JA9004`–`JA9007`; see
 [the specification, section 11](docs/language-spec.md#11-current-implementation-state-machines)).
 They are never miscompiled.
 
