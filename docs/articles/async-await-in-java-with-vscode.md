@@ -128,6 +128,24 @@ String label = switch (await statusOf(order)) {
 };
 ```
 
+Streams get the same treatment. `for (await T x : source)` consumes a `java.util.concurrent.Flow.Publisher`. It asks
+for one item at a time, and the loop body may itself await before the next item is requested. An async method that
+returns a `Flow.Publisher<T>` produces a stream with `yield return`. Here is one that filters and enriches another
+stream:
+
+```java
+public async Flow.Publisher<Invoice> overdue(Flow.Publisher<Order> orders) {
+    for (await Order order : orders) {
+        if (order.isOverdue()) {
+            yield return await invoiceFor(order);
+        }
+    }
+}
+```
+
+The stream is cold: each subscriber runs the body from the start. The body waits at `yield return` until the
+subscriber asks for more, and cancelling the subscription stops it there, running its `finally` blocks.
+
 ## What the compiler generates
 
 JavaAsync's output is meant to be read, so it is worth looking at once. Each async method becomes a small state machine
@@ -205,8 +223,9 @@ A few properties fall out of this design:
 - **Type checking by `javac`.** Before generating anything, JavaAsync type-checks the source with the JDK's own
   compiler. Errors are reported at `.jasync` positions, not in generated code.
 - **Errors instead of miscompilation.** Where the current version cannot transform code without changing its
-  meaning, it rejects the code with a diagnostic code. For example, a local class that uses a variable kept across
-  an `await` is JA9004.
+  meaning, it rejects the code with a diagnostic code. For example, using a field that only an anonymous class
+  declares, through a variable kept across an `await`, is JA9005. The frame that holds the variable can only use a
+  type that can be written in source, and an anonymous class has no name.
 
 ## The VS Code experience
 
@@ -314,7 +333,9 @@ return cheaper(await a, await b);   // both complete: these awaits continue imme
 Much of the Java ecosystem already speaks `CompletableFuture`: `java.net.http.HttpClient.sendAsync`, the AWS SDK v2
 async clients, and many messaging and database drivers. Calling them from blocking code means wrapping every call in
 `join()`. Calling them from callback code means the lambda chains above. `await` lets you consume them directly, with
-ordinary control flow and ordinary exception handling.
+ordinary control flow and ordinary exception handling. The same goes for streams on the JDK's own
+`Flow.Publisher` interface, such as `SubmissionPublisher`: `for (await ...)` reads them with backpressure and
+no adapter library.
 
 ### 4. Where blocking is not allowed at all
 
@@ -340,8 +361,10 @@ To be fair, async isn't free:
   run on a particular executor, say so: `String data = await fetch() on uiExecutor;` always continues as a task on
   `uiExecutor`, even when the stage was already complete.
 - **Cancellation is cooperative.** Cancelling the returned future completes it, but doesn't interrupt the method
-  body, just as cancelling a `CompletableFuture` doesn't interrupt the task behind it. Pass a cancellation signal and
-  check or await it.
+  body, just as cancelling a `CompletableFuture` doesn't interrupt the task behind it. A method declared
+  `async(cancellable)` stops at its next `await`, which throws `CancellationException`, so `catch` and `finally` run.
+  It's opt-in, because it changes what a `catch (RuntimeException e)` in existing code would see. Without it, pass a
+  cancellation signal and check or await it.
 - **The "function color" problem.** An async method returns a future, so its callers must await, compose or block.
   This is the same trade-off every `async`/`await` language makes.
 
@@ -359,18 +382,18 @@ A reasonable rule of thumb:
 
 JavaAsync is young and says so:
 
-- **Version 0.3.0** is in development:
+- **Version 0.4.0** is in development:
   - the VS Code extension, the Maven and Gradle plugins, and source-level debugging;
-  - async lambdas;
+  - async lambdas, and async methods in local and anonymous classes;
   - `await` in switch expressions, `yield` and `assert`, and in pattern switches;
-  - `await … on executor`;
-  - `CompletionStage<T>` as a return type;
-  - async methods in local and anonymous classes.
+  - `await … on executor`, and `async(cancellable)`;
+  - asynchronous streams on `Flow.Publisher`, with `for (await …)` and `yield return`;
+  - `CompletionStage<T>` and `Flow.Publisher<T>` as return types.
 - **Not supported yet:**
-  - asynchronous streams;
-  - stopping the method body when its future is cancelled;
-  - a few rare combinations of local classes, captures and types that can't be written in source. These are
-    rejected with a clear error, never miscompiled.
+  - async lambdas that produce streams;
+  - `async(cancellable)` on lambdas.
+- **Rejected on purpose:** a few uses of anonymous classes and intersection types kept across an `await`. They
+  can't be translated without changing their meaning, so the compiler reports them with the reason.
 
 The design choices are deliberately conservative:
 

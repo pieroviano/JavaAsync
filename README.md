@@ -19,23 +19,25 @@ generated code for the [first example](examples/milestone1/Example.jasync) is in
 
 ## Status
 
-Version 0.3.0 is in development; 0.1.0 is the latest release. See the
+Version 0.4.0 is in development; 0.1.0 is the latest release. See the
 [language specification](docs/language-spec.md) and the [interop guide](docs/interop.md).
 
 | Works | Not yet |
 |---|---|
-| `await` in any expression, preserving Java's evaluation order, and in `if`, loops, `switch` statements and expressions (also with patterns and `case null`), `yield`, `assert`, labeled blocks, `try`/`catch`/`finally` and try-with-resources | Asynchronous streams |
-| Async lambdas (`async x -> ...`), and async methods in local and anonymous classes | Interrupting the method body when its future is cancelled ([why](docs/interop.md#cancellation)) |
-| `await e on executor`, which resumes the method on that executor | A virtual-thread backend |
-| `CompletableFuture<T>` or `CompletionStage<T>` as the return type | |
+| `await` in any expression, preserving Java's evaluation order, and in `if`, loops, `switch` statements and expressions (also with patterns and `case null`), `yield`, `assert`, labeled blocks, `try`/`catch`/`finally` and try-with-resources | Async lambdas that produce streams |
+| Async lambdas (`async x -> ...`), and async methods in local and anonymous classes | `async(cancellable)` on lambdas |
+| Asynchronous streams on `Flow.Publisher`: `for (await T x : source)` consumes one, an `async Flow.Publisher<T>` method with `yield return` produces one | A virtual-thread backend |
+| `await e on executor`, which resumes the method on that executor | |
+| `async(cancellable)`: an `await` after the method's future was cancelled throws `CancellationException` ([details](docs/interop.md#cancellation)) | |
+| `CompletableFuture<T>`, `CompletionStage<T>` or `Flow.Publisher<T>` as the return type | |
 | Type checking through `javac`, with errors reported at `.jasync` positions | |
 | Awaiting any `CompletionStage`; async methods in classes, interfaces, enums and records; generic and static methods | |
 | Files without async methods are copied unchanged, byte for byte | |
 | A Maven plugin, a Gradle plugin and a VS Code extension, with breakpoints in `.jasync` files ([guide](docs/vscode.md)) | |
 
-The rare constructs that cannot be transformed without changing their meaning are reported as errors (`JA9004` and
-`JA9005`, each with its reason; see
-[the specification, section 11](docs/language-spec.md#11-current-implementation-state-machines)).
+The few constructs that cannot be transformed without changing their meaning are reported as errors (`JA9004` and
+`JA9005`; the specification explains why each one cannot be made exact, see
+[section 11](docs/language-spec.md#11-current-implementation-state-machines)).
 They are never miscompiled.
 
 ## Requirements

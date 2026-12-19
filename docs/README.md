@@ -6,18 +6,20 @@ installation and a first example.
 
 ## Language
 
-- [Language specification](language-spec.md): the syntax and rules of async methods and `await`, execution,
+- [Language specification](language-spec.md): the syntax and rules of async methods, async lambdas, `await` and asynchronous streams, execution,
   exceptions and cancellation, and the supported Java versions. Also covers:
-  - how the generated state machines work, and which constructs cannot contain `await` yet
+  - how the generated state machines work, and which constructs are still rejected, and why
     ([section 11](language-spec.md#11-current-implementation-state-machines));
   - every diagnostic code the compiler reports ([diagnostic codes](language-spec.md#diagnostic-codes)).
 - [Working with Java's asynchronous APIs](interop.md): using the JDK's own tools with async methods:
   - [`allOf` and `anyOf`](interop.md#composition-allof-and-anyof);
   - [delays and timeouts](interop.md#delays-and-timeouts);
   - [which thread runs the code after `await`](interop.md#threads-where-code-after-await-runs);
-  - [cancellation](interop.md#cancellation).
+  - [streams on `Flow.Publisher`](interop.md#streams-flowpublisher);
+  - [cancellation](interop.md#cancellation), including `async(cancellable)`.
 
-  Each section has a runnable example in [examples/interop](https://github.com/pieroviano/JavaAsync/tree/main/examples/interop).
+  Each section has a runnable example in [examples/interop](https://github.com/pieroviano/JavaAsync/tree/main/examples/interop)
+  or, for streams, [examples/features](https://github.com/pieroviano/JavaAsync/tree/main/examples/features).
 
 ## Building
 
@@ -44,4 +46,4 @@ installation and a first example.
 
 - [examples/milestone1](https://github.com/pieroviano/JavaAsync/tree/main/examples/milestone1): a first async method and its generated Java.
 - [examples/interop](https://github.com/pieroviano/JavaAsync/tree/main/examples/interop): the examples of [interop.md](interop.md).
-- [examples/features](https://github.com/pieroviano/JavaAsync/tree/main/examples/features): async lambdas, `await ... on executor`, and `await` in switches.
+- [examples/features](https://github.com/pieroviano/JavaAsync/tree/main/examples/features): async lambdas, `await ... on executor`, `await` in switches, local classes across `await`, and streams consumed with `for (await ...)` and produced with `yield return`.
