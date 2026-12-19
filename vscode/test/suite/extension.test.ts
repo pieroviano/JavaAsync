@@ -175,9 +175,19 @@ describe('JavaAsync extension', function () {
     // The watcher tells, on failure, whether VS Code itself saw the generated file change (the Java server learns of
     // changes made outside the editor through such watchers).
     const seen: string[] = [];
-    const watcher = vscode.workspace.createFileSystemWatcher('**/*.java');
-    watcher.onDidChange((u) => seen.push('changed ' + path.basename(u.fsPath)));
-    watcher.onDidCreate((u) => seen.push('created ' + path.basename(u.fsPath)));
+    const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+    const record = (kind: string) => (u: vscode.Uri) => {
+      if (/\.(java|probe)$/.test(u.fsPath)) {
+        seen.push(kind + ' ' + path.relative(workspace, u.fsPath).replace(/\\/g, '/'));
+      }
+    };
+    watcher.onDidChange(record('changed'));
+    watcher.onDidCreate(record('created'));
+    // Files written from outside VS Code, one at the root and one beside the generated file: on failure, the
+    // events show whether the watcher works at all or misses only the generated folder.
+    const probes = [path.join(workspace, 'root.probe'), path.join(path.dirname(generated), 'generated.probe')];
+    await new Promise((r) => setTimeout(r, 1000));
+    probes.forEach((p) => fs.writeFileSync(p, 'probe'));
     const doc = await vscode.workspace.openTextDocument(greeter);
     try {
       await replaceAll(greeter, original.replace('greetAsync', 'greetLater'));
@@ -188,6 +198,7 @@ describe('JavaAsync extension', function () {
         ', Main.java diagnostics: ' + JSON.stringify(vscode.languages.getDiagnostics(main).map((d) => d.message)));
     } finally {
       watcher.dispose();
+      probes.forEach((p) => fs.rmSync(p, { force: true }));
       // Restore the source even on failure, so that the later tests start from the sample project.
       await replaceAll(greeter, original);
       await doc.save();
