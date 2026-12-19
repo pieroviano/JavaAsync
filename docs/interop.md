@@ -146,7 +146,7 @@ method keeps across an `await`; write it as a member of the enclosing class or p
 [`Cancellation.jasync`](../examples/interop/Cancellation.jasync)
 
 Cancelling the future returned by an async method completes that future with a
-`CancellationException`. It does **not** stop the method body (language spec,
+`CancellationException`. A plain `async` method is **not** stopped (language spec,
 section 7). An awaited stage that is cancelled throws `CancellationException` at
 the `await`. If nothing catches it, the method's future is cancelled too:
 `isCancelled()` returns true.
@@ -155,6 +155,19 @@ To stop work, pass a signal that the body checks. The example uses a
 `CompletableFuture<Void>` that the caller completes. Because the signal is itself a
 future, the method can await it: `await CompletableFuture.anyOf(operation, signal)`
 stops waiting as soon as either one completes.
+
+### `async(cancellable)`
+
+A method declared `async(cancellable)` stops by itself, so the caller needs no signal. An `await` that resumes, or
+would continue at once, after the method's own future was cancelled throws `CancellationException` at that
+`await`; the example's `cancellableWork` shows it. This is option B below, as an opt-in.
+
+- `catch` and `finally` run as for any exception. A `catch (RuntimeException e)` sees the cancellation, which
+  is why plain `async` keeps its behavior.
+- The awaited stage is not cancelled, because other callers may share it (option C below).
+- Code between two awaits is never interrupted. A loop that does not await is not stopped.
+- Cancelling after the future completed has no effect.
+- Async lambdas do not take the option; the only word allowed in the parentheses is `cancellable`.
 
 ### Investigation: cancellation tokens
 
@@ -168,4 +181,4 @@ interoperability without replacing Java's APIs". The options considered:
 | C. Cancel the awaited stage when the returned future is cancelled | `CompletableFuture.cancel` does not interrupt the task that produces the stage, and other code may share that stage. This gives little benefit and risks cancelling something another caller still needs. Rejected. |
 | D. A JavaAsync token type, like .NET's `CancellationToken` | Requires a runtime library, which contradicts the goal of generated code that depends only on the JDK. Rejected. |
 
-Option B is the candidate for a later version, as an explicit opt-in.
+Option B is implemented as the explicit opt-in `async(cancellable)`.

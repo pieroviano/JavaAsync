@@ -24,6 +24,10 @@ public async CompletableFuture<String> getDataAsync() {
 
 - `async` is a method modifier. It may appear in any order among the other
   modifiers, on class, enum, record and interface methods (generic or not).
+- `async(cancellable)` is the same modifier with an option: the method stops at the first await after its own
+  future was cancelled (section 7). `cancellable` is the only word allowed in the parentheses (JA1014), and
+  a lambda does not take it (JA1015). In a lambda, `async (cancellable) -> ...` is still an async lambda with a
+  parameter named `cancellable`.
 - `await e` is a unary prefix operator with the precedence of the other unary
   operators: `await a.b()` is `await (a.b())`, and `await f() + 1` is
   `(await f()) + 1`.
@@ -58,6 +62,8 @@ public async CompletableFuture<String> getDataAsync() {
 |---|---|
 | `async` only on method declarations (not types, fields, constructors, local classes) | JA1001 |
 | `async` at most once | JA1002 |
+| `async(...)` has the word `cancellable` and nothing else (section 7) | JA1014 |
+| `async(cancellable)` is not on a lambda | JA1015 |
 | The method has a body (not `abstract`, `native`, or an interface method without `default`/`static` body) | JA1003 |
 | The return type is `CompletableFuture<T>` or `CompletionStage<T>` (simple or `java.util.concurrent.` qualified name) with a non-wildcard `T`; arrays, raw types, `void` and other types, including subclasses of `CompletableFuture` and other future types, are rejected | JA1004 |
 | No `throws` clause: exceptions are reported through the returned future (section 6) | JA1005 |
@@ -204,11 +210,34 @@ An async lambda follows the rules of this section and sections 6 and 7 as an asy
 ## 7. Cancellation
 
 Cancelling the returned future (`cancel(true)` or `cancel(false)`) completes it
-with a `CancellationException`, as for any `CompletableFuture`. In this version
-the method body is **not** interrupted or stopped: it runs to completion and its
-result is discarded. To stop work, pass a cancellation signal that the body checks
-or awaits. The [interop guide](interop.md#cancellation) shows the pattern and the
-options that were considered for later versions.
+with a `CancellationException`, as for any `CompletableFuture`.
+
+**A plain `async` method is not stopped.** It runs to completion and its result is
+discarded. To stop work, pass a cancellation signal that the body checks or awaits.
+The [interop guide](interop.md#cancellation) shows the pattern.
+
+**`async(cancellable)` is the opt-in that stops the body:**
+
+```java
+public async(cancellable) CompletableFuture<Report> build(List<Part> parts) { ... }
+```
+
+- An `await` that resumes, or would continue at once, after the method's own future
+  was cancelled throws `CancellationException` at that `await` instead of producing the
+  value. The check comes before the failure of the awaited stage is looked at. It
+  applies to `await ... on x` too.
+- The exception is an ordinary exception for the body: `catch` and `finally` run as for
+  any other, and a `catch (RuntimeException e)` sees it. If the body catches it and
+  completes normally, the value is discarded, because the future is already cancelled.
+  This is why the behavior is opt-in.
+- The awaited stage is **not** cancelled: other code may share it.
+- Code between awaits is never interrupted, and `Thread.interrupt` is not used. The
+  method's own future reaches the caller only at the first suspension, so a cancellation
+  takes effect at the first await that follows it.
+- A cancellation after the future completed has no effect, as for any `CompletableFuture`.
+- Generated code: the state that resumes after an await first tests
+  `$result.isCancelled()`. A plain `async` method has no such test, so its generated code
+  is unchanged.
 
 ## 8. Java versions
 
@@ -221,8 +250,7 @@ options that were considered for later versions.
 ## 9. Not in this version
 
 Asynchronous streams, other types than `CompletableFuture<T>` and
-`CompletionStage<T>` as the declared return type, stopping the body when the
-returned future is cancelled (section 7), and a virtual-thread backend.
+`CompletionStage<T>` as the declared return type, and a virtual-thread backend.
 Continuations that switch executors are written with `await e on x`
 (section 5).
 
@@ -394,5 +422,5 @@ for them, as in Java.
 | JA0001 | Syntax error |
 | JA0002 | Java error reported by `javac` during type attribution |
 | JA0003 | Internal error of JavaAsync while handling the input (a bug; reported by the IDE API only) |
-| JA1001–JA1013 | Async/await rules, sections 3–4a (JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>` or `CompletionStage<T>`) |
+| JA1001–JA1015 | Async/await rules, sections 3–4a (JA1012: `on` that does not follow the operand of an `await`; JA1013: the target type of an async lambda does not return `CompletableFuture<T>` or `CompletionStage<T>`; JA1014: a word other than `cancellable` in `async(...)`; JA1015: `async(cancellable)` on a lambda) |
 | JA9004–JA9007 | Restrictions of the current implementation, section 11 (JA9001, JA9002 and JA9003 are retired; JA9006 is not reported for any supported source) |
