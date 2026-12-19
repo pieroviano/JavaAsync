@@ -1,0 +1,58 @@
+plugins {
+    id 'java-gradle-plugin'
+}
+
+group = 'dev.javaasync'
+version = javaasyncVersion
+
+repositories {
+    // ./mvnw install -DskipTests in the repository root puts the compiler there.
+    mavenLocal()
+    mavenCentral()
+}
+
+dependencies {
+    implementation "javaasync:javaasync-compiler:${javaasyncVersion}"
+    implementation "javaasync:javaasync-smap:${javaasyncVersion}"
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java {
+    toolchain {
+        // The plugin runs in the Gradle daemon, which needs a full JDK (the compiler uses javax.tools).
+        languageVersion = JavaLanguageVersion.current()
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+}
+
+gradlePlugin {
+    plugins {
+        javaasync {
+            id = 'dev.javaasync'
+            implementationClass = 'javaasync.gradle.JavaAsyncPlugin'
+            displayName = 'JavaAsync'
+            description = 'Translates .jasync sources (Java with async/await) to Java before compileJava and writes debug information for them.'
+        }
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    // TestKit starts Gradle with the JDK that runs this test.
+    systemProperty 'javaasync.version', javaasyncVersion
+    testLogging {
+        events 'failed'
+        exceptionFormat 'full'
+    }
+}
+
+tasks.withType(Jar).configureEach {
+    manifest {
+        attributes 'Implementation-Version': project.version
+    }
+}

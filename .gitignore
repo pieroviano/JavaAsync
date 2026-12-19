@@ -18,3 +18,7 @@ vscode/out-test/
 vscode/server/
 vscode/.vscode-test/
 *.vsix
+
+# Gradle plugin
+javaasync-gradle-plugin/build/
+javaasync-gradle-plugin/.gradle/
