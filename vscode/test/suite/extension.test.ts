@@ -172,14 +172,26 @@ describe('JavaAsync extension', function () {
     await waitFor('Main.java to compile against the generated Greeter', () => errors(main).length === 0, 120000);
 
     // Rename the method in the source: after saving, the generated class changes and the caller breaks.
+    // The watcher tells, on failure, whether VS Code itself saw the generated file change (the Java server learns of
+    // changes made outside the editor through such watchers).
+    const seen: string[] = [];
+    const watcher = vscode.workspace.createFileSystemWatcher('**/*.java');
+    watcher.onDidChange((u) => seen.push('changed ' + path.basename(u.fsPath)));
+    watcher.onDidCreate((u) => seen.push('created ' + path.basename(u.fsPath)));
     const doc = await vscode.workspace.openTextDocument(greeter);
-    await replaceAll(greeter, original.replace('greetAsync', 'greetLater'));
-    await doc.save();
-    await waitFor('Main.java to break', () => errors(main).find((d) => d.message.includes('greetAsync')), 120000, () =>
-      'generated file renamed: ' + (fs.existsSync(generated) && fs.readFileSync(generated, 'utf8').includes('greetLater')) +
-      ', Main.java diagnostics: ' + JSON.stringify(vscode.languages.getDiagnostics(main).map((d) => d.message)));
-    await replaceAll(greeter, original);
-    await doc.save();
+    try {
+      await replaceAll(greeter, original.replace('greetAsync', 'greetLater'));
+      await doc.save();
+      await waitFor('Main.java to break', () => errors(main).find((d) => d.message.includes('greetAsync')), 120000, () =>
+        'generated file renamed: ' + (fs.existsSync(generated) && fs.readFileSync(generated, 'utf8').includes('greetLater')) +
+        ', file events seen by VS Code: ' + JSON.stringify(seen) +
+        ', Main.java diagnostics: ' + JSON.stringify(vscode.languages.getDiagnostics(main).map((d) => d.message)));
+    } finally {
+      watcher.dispose();
+      // Restore the source even on failure, so that the later tests start from the sample project.
+      await replaceAll(greeter, original);
+      await doc.save();
+    }
     await waitFor('Main.java to compile again', () => errors(main).length === 0, 120000);
     await vscode.workspace.openTextDocument(main).then((d) => vscode.window.showTextDocument(d));
     await vscode.commands.executeCommand('workbench.action.files.revert');

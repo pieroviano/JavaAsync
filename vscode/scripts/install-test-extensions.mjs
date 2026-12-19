@@ -18,7 +18,16 @@ if (!existsSync(cli)) {
 }
 for (const id of EXTENSIONS) {
   console.log(`Installing ${id} with ${cli}`);
-  const result = spawnSync(cli, ['--install-extension', id], { stdio: 'inherit', shell: process.platform === 'win32' });
+  // The Marketplace sometimes answers 503: try a few times.
+  let result;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    result = spawnSync(cli, ['--install-extension', id], { stdio: 'inherit', shell: process.platform === 'win32' });
+    if (result.status === 0) {
+      break;
+    }
+    console.log(`Installing ${id} failed (attempt ${attempt})`);
+    await new Promise((r) => setTimeout(r, attempt * 10000));
+  }
   if (result.status !== 0) {
     console.error(`Could not install ${id}`);
     process.exit(result.status ?? 1);
