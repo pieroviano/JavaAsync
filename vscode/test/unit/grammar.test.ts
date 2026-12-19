@@ -88,6 +88,17 @@ describe('TextMate grammar', function () {
     }
   });
 
+  it('scopes the yield return of an async stream as keywords, and leaves the yield of a switch alone', () => {
+    const lines = tokenize('class A {\n  async Flow.Publisher<Integer> f() {\n    yield return 1;\n    int k = switch (1) { default -> { yield 2; } };\n  }\n}');
+    const scopesOf = (line: number, text: string) => lines[line].filter((t) => t.text === text).map((t) => t.scopes);
+    const yieldReturn = scopesOf(2, 'yield')[0];
+    const returnWord = scopesOf(2, 'return')[0];
+    assert.ok(yieldReturn.some((s) => s.startsWith('keyword.control')), JSON.stringify(lines[2]));
+    assert.ok(returnWord.some((s) => s.startsWith('keyword.control')), JSON.stringify(lines[2]));
+    const switchYield = scopesOf(3, 'yield')[0];
+    assert.ok(switchYield.some((s) => s.startsWith('keyword.control')), JSON.stringify(lines[3]));
+  });
+
   it('scopes on after the operand of an await, and nowhere else', () => {
     const lines = tokenize('class A {\n  void f() {\n    var x = await fetch(1) on pool;\n    int on = 1;\n    foo(on, on);\n  }\n}');
     const keyword = (t: Token) => t.scopes.includes('keyword.control.await.jasync');

@@ -164,7 +164,49 @@ final class Desugarer {
             }
             returnsAndAwaits(map, m, " null");
         }
+        if (!probe) {
+            misplacedYieldReturns(map, unit, methods, blanked, stubs);
+        }
         return map;
+    }
+
+    /**
+     * A {@code yield return} outside a stream method is an error of the validator. It is kept as a call whose
+     * argument javac still attributes, so that it adds no errors of its own to those of the file.
+     */
+    private static void misplacedYieldReturns(OffsetMap map, ParsedUnit unit, List<AsyncMethod> methods,
+                                              Set<AsyncMethod> blanked,
+                                              List<javaasync.compiler.ide.Range> stubs) {
+        java.util.Set<JavaAsyncParser.YieldReturnContext> placed =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        methods.forEach(m -> placed.addAll(m.yieldReturns()));
+        List<JavaAsyncParser.YieldReturnContext> misplaced = new java.util.ArrayList<>();
+        collectYieldReturns(unit.tree(), placed, misplaced);
+        for (JavaAsyncParser.YieldReturnContext y : misplaced) {
+            int at = y.getStart().getStartIndex();
+            boolean replaced = stubs.stream().anyMatch(s -> s.start() <= at && at < s.end())
+                    || blanked.stream().anyMatch(b -> b.hasBody() && b.bodyStart().getStartIndex() <= at
+                            && at <= b.bodyStop().getStopIndex())
+                    || methods.stream().anyMatch(b -> insideBlanked(b, methods, blanked) && b.hasBody()
+                            && b.bodyStart().getStartIndex() <= at && at <= b.bodyStop().getStopIndex());
+            if (replaced || y.expression() == null || y.expression().getStop() == null) {
+                continue;
+            }
+            map.replace(at, y.RETURN().getSymbol().getStopIndex() + 1, HELPER_CLASS + ".emit(");
+            map.insert(y.expression().getStop().getStopIndex() + 1, ")");
+        }
+    }
+
+    private static void collectYieldReturns(org.antlr.v4.runtime.tree.ParseTree tree,
+                                            java.util.Set<JavaAsyncParser.YieldReturnContext> placed,
+                                            List<JavaAsyncParser.YieldReturnContext> out) {
+        if (tree instanceof JavaAsyncParser.YieldReturnContext y && !placed.contains(y) && y.YIELD() != null
+                && y.RETURN() != null) {
+            out.add(y);
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            collectYieldReturns(tree.getChild(i), placed, out);
+        }
     }
 
     /**
@@ -221,6 +263,9 @@ final class Desugarer {
         }
         // The item type is written as the type argument, so javac checks the item against the method's T.
         for (JavaAsyncParser.YieldReturnContext y : m.yieldReturns()) {
+            if (y.expression() == null || y.expression().getStop() == null) {
+                continue; // a syntax error, reported by the parser
+            }
             map.replace(y.YIELD().getSymbol().getStartIndex(), y.RETURN().getSymbol().getStopIndex() + 1,
                     HELPER_CLASS + ".<" + m.resultType() + ">emit(");
             map.insert(y.expression().getStop().getStopIndex() + 1, ")");

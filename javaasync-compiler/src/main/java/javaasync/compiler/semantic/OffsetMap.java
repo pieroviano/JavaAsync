@@ -64,6 +64,22 @@ final class OffsetMap {
         return derived - shift;
     }
 
+    /** Whether the derived offset is inside text that an edit put there, such as the type argument of a helper call. */
+    boolean isGenerated(int derived) {
+        int shift = 0;
+        for (Edit e : edits) {
+            int derivedStart = e.start() + shift;
+            if (derived < derivedStart) {
+                return false;
+            }
+            if (derived < derivedStart + e.text().length()) {
+                return true;
+            }
+            shift += e.delta();
+        }
+        return false;
+    }
+
     /** The derived offset of the original character at {@code original}, which must not be inside a replaced range. */
     int toDerived(int originalOffset) {
         int shift = 0;

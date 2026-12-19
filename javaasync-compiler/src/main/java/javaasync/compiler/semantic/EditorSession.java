@@ -783,7 +783,7 @@ public final class EditorSession {
         private void check() {
             TreePath path = getCurrentPath();
             int[] name = nameRange(v, path.getLeaf());
-            if (name != null) {
+            if (name != null && !v.map.isGenerated(name[0])) {
                 name(path, name);
             }
         }
@@ -988,6 +988,12 @@ public final class EditorSession {
                     var t = loop.AWAIT().getSymbol();
                     Range r = new Range(t.getStartIndex(), t.getStopIndex() + 1);
                     byRange.put(r, new SemanticToken(r, "keyword", Set.of()));
+                }
+                for (var y : m.yieldReturns()) {
+                    for (var t : List.of(y.YIELD().getSymbol(), y.RETURN().getSymbol())) {
+                        Range r = new Range(t.getStartIndex(), t.getStopIndex() + 1);
+                        byRange.put(r, new SemanticToken(r, "keyword", Set.of()));
+                    }
                 }
             }
         }
