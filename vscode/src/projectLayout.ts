@@ -58,3 +58,24 @@ export function gradleGeneratedRoots(dir: string): { generatedRoot: string; test
     testGeneratedRoot: path.join(dir, 'build', 'generated-test-sources', 'javaasync'),
   };
 }
+
+/** The folders below `root` (itself included) that exist, depth first. */
+export function listFolders(root: string): string[] {
+  const result: string[] = [];
+  const visit = (dir: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    result.push(dir);
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        visit(path.join(dir, e.name));
+      }
+    }
+  };
+  visit(root);
+  return result;
+}
