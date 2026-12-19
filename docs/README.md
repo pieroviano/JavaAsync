@@ -35,6 +35,11 @@ installation and a first example.
   - [limitations](vscode.md#limitations).
 - [Extension README](https://github.com/pieroviano/JavaAsync/blob/main/vscode/README.md): the extension's features and settings.
 
+## Articles
+
+- [Async/await in Java, in VS Code](articles/async-await-in-java-with-vscode.md): why async/await, how JavaAsync
+  works, and the VS Code workflow.
+
 ## Examples
 
 - [examples/milestone1](https://github.com/pieroviano/JavaAsync/tree/main/examples/milestone1): a first async method and its generated Java.
