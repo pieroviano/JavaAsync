@@ -1,0 +1,357 @@
+# Async/Await in Java: Writing Non-Blocking Code That Reads Like Blocking Code, in VS Code
+
+*How JavaAsync brings C#-style `async`/`await` to Java on top of `CompletableFuture`, what it looks like in Visual
+Studio Code, and when asynchronous code is actually worth it.*
+
+---
+
+Java has had a solid asynchronous foundation since Java 8: `CompletableFuture` and `CompletionStage`. The JDK's
+HTTP client (`HttpClient.sendAsync`), the AWS SDK v2 async clients and many database and messaging drivers return
+them. What Java never had is a way to *write* asynchronous code that looks like ordinary code. C# got `async`/`await`
+in 2012, JavaScript in 2017, Kotlin has coroutines, and Java developers still chain `thenCompose`, `thenCombine` and
+`exceptionally` by hand.
+
+[JavaAsync](https://github.com/pieroviano/JavaAsync) is an open-source source-to-source compiler that fills that gap.
+You write `.jasync` files, which are Java plus two keywords. They are translated into plain Java that uses only
+`CompletableFuture`. There is no runtime library, no bytecode weaving and no agent. A VS Code extension makes the
+`.jasync` files first-class citizens next to your `.java` files: errors as you type, completion, go to definition,
+and breakpoints that stop in the `.jasync` source.
+
+This article covers three things:
+
+1. what the code looks like;
+2. what the development experience in VS Code is;
+3. the honest part: what async programming really buys you in Java today, now that virtual threads exist.
+
+## The problem: correct asynchronous code is hard to read
+
+Take a common task: load a user and their orders from two HTTP services concurrently, fall back to an empty order list
+if the order service times out, and build a dashboard. With `CompletableFuture` alone:
+
+```java
+public CompletableFuture<Dashboard> loadDashboard(String userId) {
+    CompletableFuture<User> user = fetchUser(userId);
+    CompletableFuture<List<Order>> orders = fetchOrders(userId)
+            .exceptionally(e -> {
+                Throwable cause = e instanceof CompletionException ? e.getCause() : e;
+                if (cause instanceof HttpTimeoutException) {
+                    return List.of();
+                }
+                throw new CompletionException(cause);
+            });
+    return user.thenCombine(orders, Dashboard::new);
+}
+```
+
+It is correct, but the control flow lives in lambdas. The timeout handling is a type test on an unwrapped
+exception instead of a `catch` clause. Adding a loop, say a retry, means writing recursion by hand.
+
+The same method with JavaAsync:
+
+```java
+public async CompletableFuture<Dashboard> loadDashboard(String userId) {
+    CompletableFuture<User> userCall = fetchUser(userId);          // both requests start here
+    CompletableFuture<List<Order>> ordersCall = fetchOrders(userId);
+
+    User user = await userCall;
+    List<Order> orders;
+    try {
+        orders = await ordersCall;
+    } catch (HttpTimeoutException e) {
+        orders = List.of();
+    }
+    return new Dashboard(user, orders);
+}
+```
+
+Two keywords change the meaning:
+
+- **`async`** marks a method whose return type is `CompletableFuture<T>`. The body is written as if it returned a `T`:
+  `return new Dashboard(...)` completes the future.
+- **`await e`** takes any `CompletionStage<T>` and gives you the `T`. It does not block a thread. The method is
+  *suspended* and resumes when the stage completes.
+
+`try`/`catch`/`finally`, loops, `switch` and try-with-resources keep their Java meaning across `await`. When an awaited
+stage fails, `await` throws the original exception, already unwrapped from `CompletionException`. That's why
+`catch (HttpTimeoutException e)` works exactly as it would around a blocking call.
+
+Loops are where the difference becomes dramatic. Here is a retry with backoff:
+
+```java
+public async CompletableFuture<String> fetchWithRetry(URI uri) {
+    HttpRequest request = HttpRequest.newBuilder(uri).build();
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        try {
+            HttpResponse<String> response = await client.sendAsync(request, BodyHandlers.ofString());
+            if (response.statusCode() < 500) {
+                return response.body();
+            }
+        } catch (IOException e) {
+            if (attempt == 3) {
+                throw e;
+            }
+        }
+        await delay(Duration.ofMillis(200L * attempt));
+    }
+    throw new IOException("server error after 3 attempts: " + uri);
+}
+
+private static CompletableFuture<Void> delay(Duration d) {
+    return CompletableFuture.runAsync(() -> { },
+            CompletableFuture.delayedExecutor(d.toMillis(), TimeUnit.MILLISECONDS));
+}
+```
+
+Writing this with `thenCompose` chains means a recursive helper, and careful thought about which exceptions escape
+where. Here it is a `for` loop. No thread sleeps during the delay, and no thread is held while the request is in
+flight.
+
+## What the compiler generates
+
+JavaAsync's output is meant to be read, so it is worth looking at once. Each async method becomes a small state machine
+inside the *same* method, with the *same* signature, so callers in `.java` files see an ordinary method returning
+`CompletableFuture<T>`. Here is a minimal input:
+
+```java
+public async CompletableFuture<String> loadAsync() {
+    String value = await fetchAsync();
+    return value.toUpperCase();
+}
+```
+
+The output, slightly abridged:
+
+```java
+public CompletableFuture<String> loadAsync() {
+    final class $Frame {              // the variables that live across 'await'
+        int $state;
+        Runnable $step;
+        Throwable $error;
+        String value;
+        String $await0;
+    }
+    final $Frame $frame = new $Frame();
+    final CompletableFuture<String> $result = new CompletableFuture<>();
+    $frame.$step = () -> {
+        $machine:
+        for (;;) {
+            try {
+                switch ($frame.$state) {
+                    case 0: { // line 8
+                        CompletionStage<? extends String> $stage = fetchAsync();
+                        AtomicBoolean $gate = new AtomicBoolean();
+                        $frame.$state = 1; // await, line 8
+                        $stage.whenComplete(($v, $e) -> {
+                            $frame.$await0 = $v;
+                            $frame.$error = $e;
+                            if (!$gate.compareAndSet(false, true)) {
+                                $frame.$step.run();      // completed later: resume from the callback
+                            }
+                        });
+                        if (!$gate.compareAndSet(false, true)) {
+                            continue $machine;           // already complete: continue right here
+                        }
+                        return;                          // suspended
+                    }
+                    case 1: { // line 8
+                        if ($frame.$error != null) { /* unwrap CompletionException and rethrow */ }
+                        $frame.value = $frame.$await0;
+                        $result.complete($frame.value.toUpperCase());
+                        return;
+                    }
+                    default:
+                        throw new IllegalStateException("Invalid state " + $frame.$state);
+                }
+            } catch (Throwable $t) {
+                $result.completeExceptionally($t);
+                return;
+            }
+        }
+    };
+    $frame.$step.run();
+    return $result;
+}
+```
+
+A few properties fall out of this design:
+
+- **No runtime dependency.** The output uses `CompletableFuture`, `CompletionStage` and `AtomicBoolean`, all JDK
+  APIs that have existed since Java 8.
+- **No blocking.** `await` never becomes `join()` or `get()`.
+- **Constant stack depth.** An already-completed stage continues through the `for (;;)` loop instead of recursing,
+  so a loop over a thousand cached results doesn't overflow the stack.
+- **Type checking by `javac`.** Before generating anything, JavaAsync type-checks the source with the JDK's own
+  compiler. Errors are reported at `.jasync` positions, not in generated code.
+- **Errors instead of miscompilation.** Constructs the current version cannot transform yet are rejected with a
+  diagnostic code rather than translated incorrectly. These are `await` inside switch *expressions* or `assert`, and
+  async lambdas.
+
+## The VS Code experience
+
+A transpiler is only pleasant if the editor understands its language. The JavaAsync extension for VS Code works
+*alongside* Red Hat's Java extension instead of replacing it. Each `.jasync` file has two views:
+
+1. **The generated Java**, written to `target/generated-sources/javaasync` on save. The Java extension compiles it like
+   any other source folder, so Java callers get completion and type checking against your async methods. Run, Debug
+   and Test also use it, so the editor runs exactly what the Maven build produces.
+2. **A plain-Java view for analysis.** The JavaAsync language server analyzes it with `javac` while you type. Hover,
+   completion and diagnostics inside the `.jasync` file come from this view.
+
+What that gives you day to day:
+
+- **Errors while typing**, including the async-specific ones. For example, `await` inside a lambda is reported as
+  JA1009, and a `synchronized` async method as JA1006, since its lock would be released at the first `await`. Each
+  code links to its explanation.
+- **Hover on `await`** shows the transformation of types, for example `CompletableFuture<String> → String`.
+  Completion, signature help, outline, rename of locals and semantic highlighting work as in Java.
+- **Navigation in both directions.**
+  - Go to definition from a `.jasync` file reaches project classes, the JDK and libraries.
+  - Go to definition from a `.java` file into an async method opens the `.jasync` source, not the generated file.
+  - Find references and call hierarchy combine both languages.
+- **Generate on save.** Rename an async method, save, and the Java callers show the error within seconds.
+- **Debugging in the source.** Breakpoints set in a `.jasync` file stop there, and stack frames show
+  `Greeter.jasync:8`. This uses JSR-45, the source-mapping attribute that JSP debugging has used for two decades: the
+  compiler records, for every generated line, the source line it comes from, and writes that map into the class files.
+
+Debugging asynchronous code has its own learning curve, and the tooling can't hide all of it:
+
+- Variables used across an `await` live in a frame object. The Variables view shows them as `$frame > prefix` rather
+  than as plain locals.
+- After the first `await`, the frames below your code belong to the thread that completed the awaited stage, not to
+  your caller. That is the nature of asynchronous execution; C# developers know the same effect.
+- Stack traces printed by the JVM name the generated `.java` file. The generated code marks each state with a
+  `// line N` comment pointing back to the source.
+
+### Setting it up
+
+The extension needs Red Hat's Java extension, and the Debugger for Java and Test Runner for Java for running and
+testing (the Extension Pack for Java has all three). Its language server needs a JDK 25 or later with the
+`jdk.compiler` module. The extension looks for one in its own setting, then in the Java extension's settings and its
+bundled runtime, then in `JAVA_HOME`. Your project itself can target an older release.
+
+In a Maven project, add the JavaAsync Maven plugin so that `mvn` produces the same Java as the editor, put your
+`.jasync` files in `src/main/jasync`, and open the folder:
+
+```xml
+<plugin>
+    <groupId>javaasync</groupId>
+    <artifactId>javaasync-maven-plugin</artifactId>
+    <version>${javaasync.version}</version>
+    <executions>
+        <execution>
+            <goals>
+                <goal>generate</goal>
+                <goal>inject-smap</goal>
+            </goals>
+        </execution>
+    </executions>
+</plugin>
+```
+
+A Gradle plugin covers Gradle builds. The
+[VS Code guide](https://github.com/pieroviano/JavaAsync/blob/main/docs/vscode.md) has the full setup, including tests
+written in `.jasync`.
+
+## The real advantages of async programming, honestly
+
+The obvious question in 2026: Java 21 shipped virtual threads. Blocking code is cheap again. Why write asynchronous
+code at all?
+
+It's a fair challenge, and the answer is not "always". Here is what asynchronous code actually gives you, and when
+virtual threads are the better tool.
+
+### 1. Waiting costs nothing, on any thread model
+
+An async method holds no thread while it waits. A request that spends 200 ms waiting on a downstream service spends
+those 200 ms as a small object on the heap: a `$Frame` and a callback.
+
+With platform threads that is a decisive advantage: ten thousand concurrent waits means ten thousand idle threads, or
+a queue.
+
+With virtual threads, the gap narrows a lot. A blocked virtual thread is also cheap. If your stack is blocking
+JDBC-style code and you're on Java 21+, virtual threads give you most of this benefit **with no code changes**. That
+is usually the right call.
+
+### 2. Concurrency you can see in the code
+
+Look at `loadDashboard` again: both requests start, and only then does the method wait. The concurrency is written in
+the code, by starting several operations and awaiting them later. A blocking version would quietly run them in
+sequence unless you add an executor and futures anyway.
+
+Fan-out with `CompletableFuture.allOf` and `anyOf` works unchanged, because `await` accepts any `CompletionStage`:
+
+```java
+CompletableFuture<Price> a = quote(supplierA);
+CompletableFuture<Price> b = quote(supplierB);
+await CompletableFuture.allOf(a, b);
+return cheaper(await a, await b);   // both complete: these awaits continue immediately
+```
+
+### 3. Using the async APIs you already have
+
+Much of the Java ecosystem already speaks `CompletableFuture`: `java.net.http.HttpClient.sendAsync`, the AWS SDK v2
+async clients, and many messaging and database drivers. Calling them from blocking code means wrapping every call in
+`join()`. Calling them from callback code means the lambda chains above. `await` lets you consume them directly, with
+ordinary control flow and ordinary exception handling.
+
+### 4. Where blocking is not allowed at all
+
+Some environments forbid blocking regardless of thread model: event loops such as Vert.x or Netty handlers, and UI
+threads. There, the choice is between callbacks and something like `async`/`await`, and `async`/`await` is far
+easier to get right.
+
+### 5. Libraries that must not dictate the threading model
+
+A library that exposes `CompletableFuture<T>` lets every caller decide how to wait: block, compose, or await. The
+generated code uses only Java 8-era `CompletableFuture` APIs, so the async parts of a library don't require its users
+to run Java 21 or virtual threads. They only need a JDK that accepts the rest of the library's code.
+
+### What async does not give you, and what it costs
+
+To be fair, async isn't free:
+
+- **It is not parallelism.** `await` doesn't make CPU-bound work faster. Long computations between awaits occupy
+  whichever thread is running the method. Submit them to your own executor and await the result.
+- **Where the code continues matters.** JavaAsync never switches executors behind your back. After an `await`, the
+  method continues on the thread that completed the stage. That is efficient and predictable once understood, but it
+  can surprise someone used to UI frameworks that resume on the original thread.
+- **Cancellation is cooperative.** Cancelling the returned future completes it, but doesn't interrupt the method
+  body, just as cancelling a `CompletableFuture` doesn't interrupt the task behind it. Pass a cancellation signal and
+  check or await it.
+- **The "function color" problem.** An async method returns a future, so its callers must await, compose or block.
+  This is the same trade-off every `async`/`await` language makes.
+
+A reasonable rule of thumb:
+
+- **Virtual threads:** use them when your code is mostly blocking calls to blocking APIs, and you control the JDK
+  version.
+- **`async`/`await`:**
+  - when you consume or provide `CompletableFuture`-based APIs;
+  - when you run where blocking is forbidden;
+  - when you want concurrency to be written in the code;
+  - when a library must not decide the caller's threading model.
+
+## Where JavaAsync stands
+
+JavaAsync is young and says so:
+
+- **Version 0.1.0** is the first release of the compiler.
+- **The editor and build integration** are in the development line: the VS Code extension, the Maven and Gradle
+  plugins, and source-level debugging.
+- **Not supported yet:**
+  - async lambdas;
+  - `await` inside switch expressions;
+  - executor-switching continuations.
+
+  Each of these is rejected with a clear error, never miscompiled.
+
+The design choices are deliberately conservative:
+
+- the output is plain, readable Java;
+- there is no runtime library;
+- `javac` remains the authority on types;
+- when in doubt, the compiler reports an error rather than guessing.
+
+If you have wished for `await` in Java, or have a `CompletableFuture` chain that nobody dares to touch, try it on one
+method. The [repository](https://github.com/pieroviano/JavaAsync) has the language specification, a guide to using
+Java's asynchronous APIs with `await`, and runnable examples.
