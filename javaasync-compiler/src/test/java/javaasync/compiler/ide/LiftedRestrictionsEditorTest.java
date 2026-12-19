@@ -145,4 +145,48 @@ class LiftedRestrictionsEditorTest {
         assertTrue(g.hasErrors(), g.toString());
         assertEquals(javaasync.compiler.DiagnosticCode.LOCAL_TYPE_IN_ASYNC, g.diagnostics().get(0).code());
     }
+
+    @Test
+    void anAsyncMethodOfAnAnonymousClassInAnOrdinaryMethodIsAnalyzedAndGenerated() {
+        Marked m = open("""
+                    Function<String, CompletableFuture<String>> make(String prefix) {
+                        return new Function<>() {
+                            @Override
+                            public async CompletableFuture<String> apply(String s) {
+                                String r = aw|ait load(prefix + s);
+                                return r + this.getClass().getSimpleName();
+                            }
+                        };
+                    }
+                """);
+        Analysis a = workspace.analyze(URI);
+        assertEquals(List.of(), a.problems());
+        assertEquals("java.lang.String", a.awaitAt(m.offset()).orElseThrow().resultType());
+        List<String> keywords = a.semanticTokens().stream().filter(t -> t.type().equals("keyword"))
+                .map(t -> m.text().substring(t.range().start(), t.range().end())).toList();
+        assertTrue(keywords.contains("async") && keywords.contains("await"), keywords.toString());
+        Generated g = workspace.generate(URI);
+        assertEquals(List.of(), g.diagnostics());
+        String java = g.javaSource().orElseThrow();
+        assertTrue(java.contains("state machine for async method 'apply'"), java);
+        assertEquals(java.split("\n").length, g.sourceMap().orElseThrow().generatedLineCount());
+    }
+
+    @Test
+    void anErrorInAnAsyncMethodOfALocalClassInAnOrdinaryMethodIsReported() {
+        open("""
+                    void run() {
+                        class Local {
+                            async CompletableFuture<String> go() {
+                                int n = "no";
+                                return await load("x");
+                            }
+                        }
+                    }
+                """);
+        Analysis a = workspace.analyze(URI);
+        assertEquals(1, a.problems().size(), a.problems().toString());
+        assertTrue(a.problems().get(0).diagnostic().message().contains("incompatible types"),
+                a.problems().get(0).diagnostic().message());
+    }
 }

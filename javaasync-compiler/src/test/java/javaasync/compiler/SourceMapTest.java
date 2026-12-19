@@ -485,4 +485,31 @@ class SourceMapTest {
         assertGolden(GOLDEN.resolve("sourcemap").resolve("EquivalenceCase.java.jasyncmap"),
                 r.sourceMap().orElseThrow().toJson());
     }
+
+    @Test
+    void anAsyncMethodOfAnAnonymousClassInAnOrdinaryMethodKeepsItsLines() {
+        CompilationResult r = compile("Case.jasync", """
+                package t;
+                import java.util.concurrent.CompletableFuture;
+                import java.util.function.Supplier;
+
+                public class Case {
+                    static CompletableFuture<String> f() { return CompletableFuture.completedFuture("x"); }
+                    public Supplier<CompletableFuture<String>> m() {
+                        String tag = "t";
+                        return new Supplier<>() {
+                            @Override
+                            public async CompletableFuture<String> get() {
+                                String a = await f();
+                                return a + tag;
+                            }
+                        };
+                    }
+                }
+                """);
+        assertWellFormed(r);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(12, map.sourceLine(generatedLine(r, "$frame.a = $frame.$await0;")));
+        assertEquals(13, map.sourceLine(generatedLine(r, "$result.complete($frame.a + tag);")));
+    }
 }

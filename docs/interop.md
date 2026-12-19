@@ -124,7 +124,8 @@ List<CompletableFuture<Integer>> sizes = urls.stream()
 ## Callbacks written as classes
 
 Where a callback is an interface that an anonymous or local class implements, the method may be `async`
-when it returns a `CompletableFuture` or `CompletionStage`, also inside the body of another async method:
+when it returns a `CompletableFuture` or `CompletionStage`, in an ordinary method as well as inside the body of
+another async method. `this` is the instance of the class, and `Outer.this` the enclosing instance:
 
 ```java
 Function<String, CompletableFuture<String>> page = new Function<>() {

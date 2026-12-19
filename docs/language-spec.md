@@ -74,6 +74,12 @@ because the generator would have to construct them and their completion contract
 An async method may be a member of a local or anonymous class, also one declared in the body of an async
 method or lambda. `this` is then the instance of that class, and the local variables of the body around
 it are captured as Java requires (they are effectively final); section 11 describes how they are read.
+This holds in an ordinary method, constructor, initializer or field initializer as well: there the class
+is left as written and only the async method is lowered, to its own state machine. The rules of this section apply
+to the method as to any other. `await` stays valid only in the body of an async method or lambda, so a
+synchronous method of the same class cannot use it. There is no `async new I() { ... }` and no `async` class: the
+only meaning it could have, "every method of the class is async", is expressed by marking those methods `async`
+(`async` on a class is JA1001, and `async new` is rejected).
 
 These checks are by name. Type attribution (section 10) then confirms that the
 return type is `java.util.concurrent.CompletableFuture` or `java.util.concurrent.CompletionStage`, that each returned value
