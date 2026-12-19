@@ -435,8 +435,7 @@ class AsyncClassMembersTest {
             String expected = SCENARIOS.get(name).expected();
             assertEquals(expected, EquivalenceTest.outcome(type, name, false), "already complete futures");
             String later = EquivalenceTest.outcome(type, name, true);
-            assertEquals(expected.replaceAll("^\\[.*?\\]", "[]"), later.replaceAll("^\\[.*?\\]", "[]"),
-                    "futures completed later");
+            assertEquals(expected, later, "futures completed later");
         }));
     }
 
