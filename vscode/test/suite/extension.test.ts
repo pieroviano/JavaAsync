@@ -12,6 +12,17 @@ const greeter = vscode.Uri.file(path.join(workspace, 'src', 'main', 'jasync', 'd
 const main = vscode.Uri.file(path.join(workspace, 'src', 'main', 'java', 'demo', 'Main.java'));
 const generated = vscode.Uri.file(path.join(workspace, 'target', 'generated-sources', 'javaasync', 'demo', 'Greeter.java')).fsPath;
 
+/** True when the active editor shows `uri` with the cursor on a line containing `text`. */
+function activeLineIn(uri: vscode.Uri, text: string): boolean {
+  const active = vscode.window.activeTextEditor;
+  return !!active && active.document.uri.fsPath === uri.fsPath && active.document.lineAt(active.selection.active.line).text.includes(text);
+}
+
+function describeActive(): string {
+  const active = vscode.window.activeTextEditor;
+  return active ? `${active.document.uri.fsPath}, line ${active.selection.active.line}: ${active.document.lineAt(active.selection.active.line).text.trim()}` : 'no active editor';
+}
+
 async function waitFor<T>(what: string, check: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 90000, details?: () => string): Promise<T> {
   const end = Date.now() + timeoutMs;
   for (;;) {
@@ -328,9 +339,8 @@ describe('JavaAsync extension', function () {
       const pos = javaDoc.positionAt(javaDoc.getText().indexOf('greetAsync') + 2);
       editor.selection = new vscode.Selection(pos, pos);
       await vscode.commands.executeCommand('editor.action.revealDefinition');
-      await waitFor('the .jasync source', () => vscode.window.activeTextEditor?.document.uri.fsPath === greeter.fsPath, 30000, () => String(vscode.window.activeTextEditor?.document.uri.fsPath));
-      const active = vscode.window.activeTextEditor as vscode.TextEditor;
-      assert.ok(active.document.lineAt(active.selection.active.line).text.includes('greetAsync'), active.document.lineAt(active.selection.active.line).text);
+      // An editor can become active a moment before its new selection is applied: wait for both.
+      await waitFor('the .jasync source at the method', () => activeLineIn(greeter, 'greetAsync'), 30000, describeActive);
     });
 
     it('does not redirect when the setting is off', async () => {
@@ -410,9 +420,7 @@ describe('JavaAsync extension', function () {
       const doc = await vscode.workspace.openTextDocument(testGenerated);
       const line = doc.getText().split('\n').findIndex((l) => l.includes('greetsTwice'));
       await vscode.window.showTextDocument(doc, { selection: new vscode.Range(line, 5, line, 5) });
-      await waitFor('the test source', () => vscode.window.activeTextEditor?.document.uri.fsPath === testSource.fsPath);
-      const active = vscode.window.activeTextEditor as vscode.TextEditor;
-      assert.ok(active.document.lineAt(active.selection.active.line).text.includes('greetsTwice'));
+      await waitFor('the test source at the test method', () => activeLineIn(testSource, 'greetsTwice'), 30000, describeActive);
     });
   });
 
