@@ -214,6 +214,36 @@ class SourceMapTest {
         assertEquals(9, map.sourceLine(generatedLine(r, "$out.open($frame.$step);")));
     }
     @Test
+    void cancellableLambdaChecksMapToTheirAwaitLines() {
+        CompilationResult r = compile("Example.jasync", """
+                import java.util.concurrent.CompletableFuture;
+                import java.util.function.Supplier;
+                class Example {
+                    CompletableFuture<String> f() { return CompletableFuture.completedFuture("x"); }
+                    Supplier<CompletableFuture<String>> top() {
+                        return async(cancellable) () -> {
+                            String a = await f();
+                            return a;
+                        };
+                    }
+                    async CompletableFuture<String> m() {
+                        Supplier<CompletableFuture<String>> inner = async(cancellable) () -> {
+                            String c = await f();
+                            return c + "?";
+                        };
+                        return await inner.get();
+                    }
+                }
+                """);
+
+        assertWellFormed(r);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(7, map.sourceLine(generatedLine(r, "if ($result.isCancelled()) {")));
+        assertEquals(13, map.sourceLine(generatedLine(r, "if ($result$1.isCancelled()) {")));
+        assertEquals(14, map.sourceLine(generatedLine(r, "$result$1.complete($frame$1.c + \"?\");")));
+    }
+
+    @Test
     void asyncLambdaBodiesMapToTheirLines() {
         CompilationResult r = compile("Example.jasync", """
                 import java.util.concurrent.CompletableFuture;
