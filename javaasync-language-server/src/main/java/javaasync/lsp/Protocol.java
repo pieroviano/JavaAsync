@@ -18,8 +18,11 @@ public interface Protocol {
     record LineParams(String uri, int line) {
     }
 
-    /** The answer to a position question; the line is 0-based. */
-    record LineLocation(String uri, int line) {
+    /** The answer to a position question; lines are 0-based. {@code lines} are all matching lines (a statement can span several generated lines); {@code line} is the first. */
+    record LineLocation(String uri, int line, List<Integer> lines) {
+        public LineLocation(String uri, int line) {
+            this(uri, line, List.of(line));
+        }
     }
 
     /** What {@code javaasync/generateAll} did. */

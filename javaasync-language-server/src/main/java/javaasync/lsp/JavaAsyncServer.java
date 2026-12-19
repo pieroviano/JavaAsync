@@ -453,7 +453,7 @@ public final class JavaAsyncServer implements LanguageServer, LanguageClientAwar
             for (int l = params.line(); lines.isEmpty() && l >= 1; l--) {
                 lines = map.get().generatedLines(l);
             }
-            return lines.isEmpty() ? null : new LineLocation(java.toUri().toString(), lines.get(0) - 1);
+            return lines.isEmpty() ? null : new LineLocation(java.toUri().toString(), lines.get(0) - 1, lines.stream().map(l -> l - 1).toList());
         }, executor);
     }
 
