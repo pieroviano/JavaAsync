@@ -335,6 +335,90 @@ class ExamplesTest {
     }
 
     @Test
+    void streamLambdas() throws Exception {
+        StringBuilder log = new StringBuilder();
+        java.util.function.Function<String, CompletableFuture<String>> fetch =
+                k -> CompletableFuture.supplyAsync(() -> k + k);
+        Object lambdas = create("examples.features.StreamLambdas", fetch, log);
+
+        // Every call of the function is a new, cold stream.
+        java.util.function.Function<Integer, java.util.concurrent.Flow.Publisher<Integer>> upTo =
+                (java.util.function.Function<Integer, java.util.concurrent.Flow.Publisher<Integer>>) invoke(lambdas, "upTo");
+        java.util.concurrent.Flow.Publisher<Integer> three = upTo.apply(3);
+        assertTrue(three != upTo.apply(3));
+        List<Integer> numbers = new java.util.concurrent.CopyOnWriteArrayList<>();
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        three.subscribe(new java.util.concurrent.Flow.Subscriber<Integer>() {
+            @Override
+            public void onSubscribe(java.util.concurrent.Flow.Subscription s) {
+                s.request(Long.MAX_VALUE);
+            }
+
+            @Override
+            public void onNext(Integer item) {
+                numbers.add(item);
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                done.completeExceptionally(t);
+            }
+
+            @Override
+            public void onComplete() {
+                done.complete(null);
+            }
+        });
+        done.get(10, TimeUnit.SECONDS);
+        assertEquals(List.of(1, 2, 3), numbers);
+
+        // A stream lambda that consumes another stream, and passes on the cancel.
+        java.util.function.Function<java.util.concurrent.Flow.Publisher<String>,
+                java.util.concurrent.Flow.Publisher<String>> fetched =
+                (java.util.function.Function<java.util.concurrent.Flow.Publisher<String>,
+                        java.util.concurrent.Flow.Publisher<String>>) invoke(lambdas, "fetched");
+        try (java.util.concurrent.SubmissionPublisher<String> keys = new java.util.concurrent.SubmissionPublisher<>()) {
+            List<String> received = new java.util.concurrent.CopyOnWriteArrayList<>();
+            java.util.concurrent.Flow.Subscription[] subscription = new java.util.concurrent.Flow.Subscription[1];
+            fetched.apply(keys).subscribe(new java.util.concurrent.Flow.Subscriber<String>() {
+                @Override
+                public void onSubscribe(java.util.concurrent.Flow.Subscription s) {
+                    subscription[0] = s;
+                    s.request(1);
+                }
+
+                @Override
+                public void onNext(String item) {
+                    received.add(item);
+                }
+
+                @Override
+                public void onError(Throwable t) {
+                }
+
+                @Override
+                public void onComplete() {
+                }
+            });
+            keys.submit("a");
+            for (int i = 0; i < 1000 && received.isEmpty(); i++) {
+                Thread.sleep(1);
+            }
+            assertEquals(List.of("aa"), received);
+            subscription[0].cancel();
+            keys.submit("b"); // the body waits for the next key: it stops there
+            for (int i = 0; i < 1000 && !log.toString().endsWith("closed\n"); i++) {
+                Thread.sleep(1);
+            }
+            assertEquals("fetch a\nclosed\n", log.toString());
+        }
+
+        // A stream lambda inside an async method, with a variable that the method keeps across an await.
+        assertEquals(List.of("p--x", "p--xx", "p--y", "p--yy"),
+                await(lambdas, "labelled", "p", List.of("x", "y")));
+    }
+
+    @Test
     void awaitInSwitches() throws Exception {
         Object s = create("examples.features.Switches");
         Class<?> status = loader().loadClass("examples.features.Switches$Status");

@@ -1,0 +1,63 @@
+package examples.features;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Flow;
+import java.util.function.Function;
+
+/**
+ * An async lambda whose target returns a {@code Flow.Publisher<T>} produces an asynchronous stream, as an async method
+ * does: {@code yield return e;} emits an item, and each subscriber runs the body from the start. {@code javac} decides
+ * that the lambda is a stream lambda from the interface it is assigned to. Its body is a block: a stream cannot return
+ * a value.
+ */
+public class StreamLambdas {
+
+    private final Function<String, CompletableFuture<String>> fetch;
+    private final StringBuilder log;
+
+    public StreamLambdas(Function<String, CompletableFuture<String>> fetch, StringBuilder log) {
+        this.fetch = fetch;
+        this.log = log;
+    }
+
+    /** Every call of the function returns a new stream of the numbers from 1 to {@code n}. */
+    public Function<Integer, Flow.Publisher<Integer>> upTo() {
+        return async n -> {
+            for (int i = 1; i <= n; i++) {
+                yield return i;
+            }
+        };
+    }
+
+    /** A stream lambda that consumes a stream: it fetches the value of each key, and closes when it is cancelled. */
+    public Function<Flow.Publisher<String>, Flow.Publisher<String>> fetched() {
+        return async keys -> {
+            try {
+                for (await String key : keys) {
+                    log.append("fetch ").append(key).append('\n');
+                    yield return await fetch.apply(key);
+                }
+            } finally {
+                log.append("closed\n");
+            }
+        };
+    }
+
+    /** A stream lambda inside an async method keeps a variable that the method holds across an await. */
+    public async CompletableFuture<List<String>> labelled(String prefix, List<String> keys) {
+        String separator = await fetch.apply("-");
+        Function<String, Flow.Publisher<String>> label = async key -> {
+            yield return prefix + separator + key;
+            yield return prefix + separator + await fetch.apply(key);
+        };
+        List<String> all = new ArrayList<>();
+        for (String key : keys) {
+            for (await String item : label.apply(key)) {
+                all.add(item);
+            }
+        }
+        return all;
+    }
+}

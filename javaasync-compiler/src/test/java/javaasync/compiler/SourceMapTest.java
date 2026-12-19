@@ -182,6 +182,37 @@ class SourceMapTest {
         assertEquals(7, map.sourceLine(generatedLine(r, "$out.open($frame.$step);")));
     }
 
+
+    @Test
+    void streamLambdaBodiesMapTheirYieldReturnsAndTheirWrapperToTheirLines() {
+        CompilationResult r = compile("S.jasync", """
+                import java.util.concurrent.CompletableFuture;
+                import java.util.concurrent.Flow;
+                import java.util.function.Function;
+
+                class S {
+                    int sink;
+                    CompletableFuture<Integer> f() { return CompletableFuture.completedFuture(1); }
+                    Function<Integer, Flow.Publisher<Integer>> m() {
+                        return async n -> {
+                            for (int i = 0; i < n; i++) {
+                                sink = i;
+                                yield return await f() + i;
+                            }
+                            yield return -1;
+                        };
+                    }
+                }
+                """);
+
+        assertWellFormed(r);
+        SourceMap map = r.sourceMap().orElseThrow();
+        assertEquals(9, map.sourceLine(generatedLine(r, "return $subscriber -> {")));
+        assertEquals(11, map.sourceLine(generatedLine(r, "sink = $frame.i;")));
+        assertEquals(12, map.sourceLine(generatedLine(r, "$frame.$item = $frame.$await0 + $frame.i;")));
+        assertEquals(14, map.sourceLine(generatedLine(r, "$frame.$item = -1;")));
+        assertEquals(9, map.sourceLine(generatedLine(r, "$out.open($frame.$step);")));
+    }
     @Test
     void asyncLambdaBodiesMapToTheirLines() {
         CompilationResult r = compile("Example.jasync", """
