@@ -8,6 +8,7 @@
   "injections": {
     "L:source.jasync - (comment | string | meta.embedded.block.javadoc)": {
       "patterns": [
+        { "include": "#async-lambda" },
         { "include": "#async-modifier" },
         { "include": "#await-on-clause" },
         { "include": "#await-operator" }
@@ -15,6 +16,11 @@
     }
   },
   "repository": {
+    "async-lambda": {
+      "comment": "async before the parameters of a lambda: async x -> ..., async (x, y) -> ...; not a call async(x)",
+      "match": "(?<![\\w$.])async(?![\\w$])(?=\\s*(?:\\([^()]*\\)|[A-Za-z_$][\\w$]*)\\s*->)",
+      "name": "storage.modifier.async.jasync"
+    },
     "async-modifier": {
       "comment": "async before a method's other modifiers, type or type parameters; not a name used in an expression",
       "match": "(?<![\\w$.])async(?![\\w$])(?=\\s+[A-Za-z_$<@]|\\s*$)",

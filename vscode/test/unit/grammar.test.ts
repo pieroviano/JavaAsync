@@ -55,6 +55,17 @@ describe('TextMate grammar', function () {
     assert.ok(scopesOf(lines, 'async')?.includes('storage.modifier.async.jasync'), JSON.stringify(lines[1]));
   });
 
+  it('scopes async before a lambda, and not a call of a method named async', () => {
+    const lines = tokenize('class A {\n  void f() {\n    var a = async () -> 1;\n    var b = async x -> x;\n    var c = async (x, y) -> { return x; };\n    int d = async(1);\n    int e = async (1);\n  }\n}');
+    const keyword = (t: Token) => t.scopes.includes('storage.modifier.async.jasync');
+    for (const i of [2, 3, 4]) {
+      assert.ok(lines[i].some((t) => t.text === 'async' && keyword(t)), JSON.stringify(lines[i]));
+    }
+    for (const i of [5, 6]) {
+      assert.ok(lines[i].every((t) => !keyword(t)), JSON.stringify(lines[i]));
+    }
+  });
+
   it('scopes await in an expression', () => {
     const lines = tokenize('class A {\n  void f() {\n    var x = await fetch();\n    foo(await bar());\n  }\n}');
     const awaits = lines.flat().filter((t) => t.text === 'await');
