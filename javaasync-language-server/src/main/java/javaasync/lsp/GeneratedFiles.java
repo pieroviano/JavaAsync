@@ -97,7 +97,38 @@ final class GeneratedFiles {
         if (Files.isRegularFile(file) && java.util.Arrays.equals(Files.readAllBytes(file), bytes)) {
             return;
         }
-        Files.createDirectories(file.getParent());
+        createFolders(file.getParent(), FOLDER_PAUSE_MILLIS);
         Files.write(file, bytes);
+    }
+
+    /**
+     * On Linux, VS Code's recursive file watcher (inotify) starts watching a new folder only after it is told that the
+     * folder exists. Folders created before that, and everything written into them, are never reported, so the Java
+     * extension would not see the generated files change (CI showed {@code [ADDED] target/generated-sources} and
+     * nothing below it). New folders are therefore created one at a time, with a pause after each. Other systems
+     * watch recursively in the kernel and need no pause.
+     */
+    static final long FOLDER_PAUSE_MILLIS = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux") ? 250 : 0;
+
+    /** Creates {@code dir} and its missing parents, outermost first, pausing after each one; returns how many it created. */
+    static int createFolders(Path dir, long pauseMillis) throws IOException {
+        java.util.ArrayDeque<Path> missing = new java.util.ArrayDeque<>();
+        for (Path d = dir.toAbsolutePath(); d != null && !Files.isDirectory(d); d = d.getParent()) {
+            missing.push(d);
+        }
+        int created = 0;
+        for (Path d : missing) {
+            Files.createDirectories(d);
+            created++;
+            if (pauseMillis > 0) {
+                try {
+                    Thread.sleep(pauseMillis);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted while creating " + d, e);
+                }
+            }
+        }
+        return created;
     }
 }
