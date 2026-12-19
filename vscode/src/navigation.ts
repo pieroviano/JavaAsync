@@ -59,8 +59,8 @@ export class NavigationSupport implements vscode.Disposable {
     if (!enabled || !(generatedSourceName(document) || fs.existsSync(document.uri.fsPath + '.jasyncmap'))) {
       return;
     }
-    // go to definition sets the selection a moment after the editor opens
-    await new Promise((r) => setTimeout(r, 120));
+    // Go to definition can set the selection a moment after the editor opens: until then it is at the start.
+    await selectionSettled(editor, 1000);
     const line = editor.selection.active.line;
     if (!shouldRedirect({ enabled, isGenerated: true, selectionLine: line, suppressed: this.isSuppressed(document.uri) })) {
       return;
@@ -279,4 +279,27 @@ export class NavigationSupport implements vscode.Disposable {
   dispose(): void {
     this.subscriptions.forEach((s) => s.dispose());
   }
+}
+
+/**
+ * Resolves at once when the selection of `editor` is past the start of the document, otherwise at its first change,
+ * or after `timeoutMs`. (A fixed delay was too short on slow machines: the redirect then used the first line.)
+ */
+function selectionSettled(editor: vscode.TextEditor, timeoutMs: number): Promise<void> {
+  if (!editor.selection.active.isEqual(new vscode.Position(0, 0))) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      listener.dispose();
+      resolve();
+    };
+    const listener = vscode.window.onDidChangeTextEditorSelection((e) => {
+      if (e.textEditor === editor) {
+        done();
+      }
+    });
+    const timer = setTimeout(done, timeoutMs);
+  });
 }
