@@ -15,7 +15,7 @@ in 2012, JavaScript in 2017, Kotlin has coroutines, and Java developers still ch
 You write `.jasync` files, which are Java plus two keywords. They are translated into plain Java that uses only
 `CompletableFuture`. There is no runtime library, no bytecode weaving and no agent. A VS Code extension makes the
 `.jasync` files first-class citizens next to your `.java` files: errors as you type, completion, go to definition,
-and breakpoints that stop in the `.jasync` source.
+and breakpoints that stop in the `.jasync` source. An Eclipse plugin does the same for Eclipse users.
 
 This article covers three things:
 
@@ -266,6 +266,10 @@ Debugging asynchronous code has its own learning curve, and the tooling can't hi
 
 ### Setting it up
 
+The extension isn't on the Marketplace yet. Its VSIX is in the repository,
+[vscode/dist/javaasync-0.9.0.vsix](https://github.com/pieroviano/JavaAsync/blob/main/vscode/dist/javaasync-0.9.0.vsix),
+and installs with `code --install-extension javaasync-0.9.0.vsix`.
+
 The extension needs Red Hat's Java extension, and the Debugger for Java and Test Runner for Java for running and
 testing (the Extension Pack for Java has all three). Its language server needs a JDK 25 or later with the
 `jdk.compiler` module. The extension looks for one in its own setting, then in the Java extension's settings and its
@@ -293,6 +297,21 @@ In a Maven project, add the JavaAsync Maven plugin so that `mvn` produces the sa
 A Gradle plugin covers Gradle builds. The
 [VS Code guide](https://github.com/pieroviano/JavaAsync/blob/main/docs/vscode.md) has the full setup, including tests
 written in `.jasync`.
+
+### Prefer Eclipse?
+
+The same features exist for Eclipse 2026-12. The JavaAsync plugin uses the same language server through LSP4E, the
+Eclipse client for the Language Server Protocol:
+
+- errors as you type, completion, hover and quick fixes in `.jasync` files;
+- the generated Java written on save, so that JDT compiles it and Java callers see the async methods;
+- generated files redirected to their `.jasync` source;
+- breakpoints in `.jasync` files, through JDT's support for JSR-45 strata.
+
+Eclipse compiles Java with its own compiler, ECJ, so the project's test suite also compiles all generated code with ECJ
+and runs the behavior tests against it. m2e and Buildship set up Maven and Gradle projects. The plugin is installed
+from an update site zip built in the repository; the
+[Eclipse guide](https://github.com/pieroviano/JavaAsync/blob/main/docs/eclipse.md) has the details.
 
 ## The real advantages of async programming, honestly
 
@@ -383,8 +402,8 @@ A reasonable rule of thumb:
 
 JavaAsync is young and says so:
 
-- **Version 0.5.0** is in development:
-  - the VS Code extension, the Maven and Gradle plugins, and source-level debugging;
+- **Version 0.9.0** is in development:
+  - the VS Code extension, the Eclipse plugin, the Maven and Gradle plugins, and source-level debugging in both IDEs;
   - async lambdas, also producing streams or marked `async(cancellable)`, and async methods in local and anonymous
     classes;
   - `await` in switch expressions, `yield` and `assert`, and in pattern switches;

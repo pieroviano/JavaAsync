@@ -26,7 +26,7 @@ not done. The build plugins are in [build-integration.md](build-integration.md#e
    ```
 
    Then in Eclipse: **Help > Install New Software... > Add... > Archive...**, choose
-   `eclipse/javaasync.eclipse.repository/target/javaasync.eclipse.repository-0.5.0-SNAPSHOT.zip`, select *JavaAsync* and
+   `eclipse/javaasync.eclipse.repository/target/javaasync.eclipse.repository-0.9.0-SNAPSHOT.zip`, select *JavaAsync* and
    finish. The CI workflow `.github/workflows/eclipse.yml` builds the same zip and keeps it as the artifact
    `javaasync-eclipse-update-site`. It works on every system: the language server is a Java jar inside the plugin.
    (The `verify` goal also runs the plugin's tests; add `-DskipTests` to only build the zip.)
@@ -34,7 +34,7 @@ not done. The build plugins are in [build-integration.md](build-integration.md#e
    - Maven: `javaasync-maven-plugin` with the goals `generate`, `inject-smap`, `generate-test` and `inject-test-smap`
      (see [samples/vscode-sample/pom.xml](../samples/vscode-sample/pom.xml)). If the project has `.jasync` tests, add the
      `build-helper-maven-plugin` `add-test-source` execution of the sample (see [Limitations](#limitations)).
-   - Gradle: `id 'dev.javaasync' version '0.5.0-SNAPSHOT'` (see [build-integration.md](build-integration.md#gradle)).
+   - Gradle: `id 'dev.javaasync' version '0.9.0-SNAPSHOT'` (see [build-integration.md](build-integration.md#gradle)).
    - No build tool: the plugin adds the generated folders to the source paths (preference *Add the generated folders to the
      source paths*).
 5. Import the project (Maven or Gradle project, or an existing Java project) and open a `.jasync` file; it opens in the

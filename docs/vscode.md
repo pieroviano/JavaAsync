@@ -12,24 +12,34 @@ The features and settings are listed in [vscode/README.md](../vscode/README.md);
    `JAVA_HOME`. The projects themselves can target a lower release (for example `maven.compiler.release` 17).
 2. **The Java extensions**: `redhat.java` (a dependency, installed with the extension), and for running, debugging and
    testing `vscjava.vscode-java-debug` and `vscjava.vscode-java-test` (the Extension Pack for Java has all three).
-3. **The extension.** It is not on the Marketplace yet (publishing needs the owner's approval and credentials). Build the
-   VSIX and install it:
+3. **The extension.** It is not on the Marketplace yet (publishing needs the owner's approval and credentials).
 
-   ```shell
-   # JAVA_HOME = a JDK 25+; in the repository root
-   ./mvnw install -DskipTests          # puts the Maven plugin the sample needs in ~/.m2
-   cd vscode && npm ci && npm run package
-   code --install-extension dist/javaasync-0.5.0.vsix
-   ```
+   - **Download:** the VSIX of the current version is in the repository,
+     [vscode/dist/javaasync-0.9.0.vsix](../vscode/dist/javaasync-0.9.0.vsix). Download it and install it with
+     **Extensions > ... > Install from VSIX...**, or from a terminal:
 
-   One VSIX works on every system: the language server is a Java jar inside it.
+     ```shell
+     code --install-extension javaasync-0.9.0.vsix
+     ```
+
+   - **Or build it** from the repository:
+
+     ```shell
+     # JAVA_HOME = a JDK 25+; in the repository root
+     cd vscode && npm ci && npm run package    # builds the language server and writes dist/javaasync-0.9.0.vsix
+     code --install-extension dist/javaasync-0.9.0.vsix
+     ```
+
+   One VSIX works on every system: the language server is a Java jar inside it. The JavaAsync Maven plugin is not on
+   Maven Central either, so run `./mvnw install -DskipTests` in the repository root once, whichever way you install the
+   extension: it puts the Maven plugin that projects such as the sample need in `~/.m2`.
 4. **The build plugin in the project**, so that `mvn` or Gradle produce the same Java as the editor:
    - Maven: `javaasync-maven-plugin` with the goals `generate`, `inject-smap`, `generate-test` and `inject-test-smap`
      (see [samples/vscode-sample/pom.xml](../samples/vscode-sample/pom.xml)). If the project has `.jasync` tests, add
      the `build-helper-maven-plugin` `add-test-source` execution of the sample: m2e, the Maven importer of the Java
      extension, does not otherwise make `target/generated-test-sources/javaasync` a test source folder (see
      [Limitations](#limitations)).
-   - Gradle: `id 'dev.javaasync' version '0.5.0-SNAPSHOT'` (see [build-integration.md](build-integration.md#gradle)).
+   - Gradle: `id 'dev.javaasync' version '0.9.0-SNAPSHOT'` (see [build-integration.md](build-integration.md#gradle)).
    - No build tool: the extension offers to add the generated folder to `java.project.sourcePaths`.
 5. Open the folder. A sample to try is [samples/vscode-sample](../samples/vscode-sample/README.md).
 

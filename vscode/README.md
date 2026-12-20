@@ -26,6 +26,12 @@ Edit `.jasync` files (Java with `async`/`await`) in VS Code, next to `.java` fil
 - Commands (category `JavaAsync`): **Show Generated Java** (beside the source, cursor kept in step),
   **Regenerate All**, **Restart Language Server**, **Show Output**.
 
+## Installation
+
+The extension is not on the Marketplace. The VSIX of the current version is in the repository:
+[dist/javaasync-0.9.0.vsix](dist/javaasync-0.9.0.vsix). Install it with **Extensions > ... > Install from VSIX...** or
+`code --install-extension javaasync-0.9.0.vsix`. The setup of a project is in [docs/vscode.md](../docs/vscode.md#setup).
+
 ## Requirements
 
 - The Java extension (`redhat.java`): the extension depends on it. It supplies the class path of the project.
@@ -73,7 +79,9 @@ npm run package        # builds the server and the extension and writes dist/jav
   (`./mvnw install -DskipTests` in the repository root) and a few minutes. `JAVAASYNC_TEST_GREP` runs only the
   matching tests, `JAVAASYNC_KEEP_TEST_DIR=1` keeps the temporary folder.
 
-The extension is not published. `.vscodeignore` is set up for `vsce package` (not run here).
+The extension is not published to the Marketplace. `.vscodeignore` is set up for `vsce package`. The VSIX of each version
+is committed as `dist/javaasync-<version>.vsix` (with `git add -f`: `*.vsix` is ignored so that local builds are not
+committed by accident).
 
 ## Debugging
 

@@ -19,7 +19,7 @@ For Gradle, see [Gradle](#gradle) below: the plugin `dev.javaasync` does the sam
 <plugin>
   <groupId>javaasync</groupId>
   <artifactId>javaasync-maven-plugin</artifactId>
-  <version>0.5.0-SNAPSHOT</version>
+  <version>0.9.0-SNAPSHOT</version>
   <executions>
     <execution>
       <goals>
@@ -98,8 +98,8 @@ The plugin embeds `META-INF/m2e/lifecycle-mapping-metadata.xml`. With it, m2e (u
 Java extension of VS Code) runs `generate` and `generate-test` when it imports the project and on every
 incremental build, and reports errors as problems on the `.jasync` file. The generated folders are source
 roots of the project, so `.java` files that call async methods compile without errors. The `inject-*smap` goals
-are ignored by m2e, because the IDE writes its own class files; the JavaAsync VS Code extension adds the
-debug information there.
+are ignored by m2e, because the IDE writes its own class files; the JavaAsync VS Code extension and the
+JavaAsync Eclipse plugin (a builder that runs after the Java builder) add the debug information there.
 
 ## Tests of the plugin
 
@@ -121,7 +121,7 @@ of the Maven reactor) does for Gradle what the Maven plugin does:
 ```groovy
 plugins {
     id 'java'
-    id 'dev.javaasync' version '0.5.0-SNAPSHOT'
+    id 'dev.javaasync' version '0.9.0-SNAPSHOT'
 }
 ```
 

@@ -25,17 +25,25 @@ installation and a first example.
 
 - [Build integration](build-integration.md): the Maven plugin ([usage](build-integration.md#usage),
   [what it does](build-integration.md#what-the-plugin-does), [debugging](build-integration.md#debugging)) and the
-  [Gradle plugin](build-integration.md#gradle).
+  [Gradle plugin](build-integration.md#gradle), and how m2e and Buildship set up projects in Eclipse
+  ([Eclipse: m2e, Buildship and plain projects](build-integration.md#eclipse-m2e-buildship-and-plain-projects)).
 
 ## Editor
 
 - [JavaAsync in VS Code](vscode.md): the extension guide:
-  - [setup](vscode.md#setup);
+  - [setup](vscode.md#setup), with the [VSIX download](../vscode/dist/javaasync-0.9.0.vsix);
   - [navigation between `.jasync` and Java](vscode.md#navigation-between-jasync-and-java);
   - [tests written in `.jasync`](vscode.md#tests-written-in-jasync);
   - [debugging](vscode.md#debugging);
   - [limitations](vscode.md#limitations).
 - [Extension README](https://github.com/pieroviano/JavaAsync/blob/main/vscode/README.md): the extension's features and settings.
+- [JavaAsync in Eclipse](eclipse.md): the Eclipse plugin guide:
+  - [setup](eclipse.md#setup), with the update site;
+  - [features](eclipse.md#features);
+  - [navigation between `.jasync` and Java](eclipse.md#navigation-between-jasync-and-java);
+  - [debugging](eclipse.md#debugging);
+  - [tests written in `.jasync`](eclipse.md#tests-written-in-jasync);
+  - [limitations](eclipse.md#limitations).
 
 ## Articles
 

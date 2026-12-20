@@ -19,7 +19,7 @@ generated code for the [first example](examples/milestone1/Example.jasync) is in
 
 ## Status
 
-Version 0.5.0 is in development; 0.1.0 is the latest release. See the
+Version 0.9.0 is in development; 0.1.0 is the latest release. See the
 [language specification](docs/language-spec.md) and the [interop guide](docs/interop.md).
 
 | Works | Not yet |
@@ -33,7 +33,7 @@ Version 0.5.0 is in development; 0.1.0 is the latest release. See the
 | Type checking through `javac`, with errors reported at `.jasync` positions | |
 | Awaiting any `CompletionStage`; async methods in classes, interfaces, enums and records; generic and static methods | |
 | Files without async methods are copied unchanged, byte for byte | |
-| A Maven plugin, a Gradle plugin and a VS Code extension, with breakpoints in `.jasync` files ([guide](docs/vscode.md)) | |
+| A Maven plugin, a Gradle plugin, a VS Code extension ([guide](docs/vscode.md)) and an Eclipse plugin ([guide](docs/eclipse.md)), with breakpoints in `.jasync` files | |
 
 The few constructs that cannot be transformed without changing their meaning are reported as errors (`JA9004` and
 `JA9005`; the specification explains why each one cannot be made exact, see
@@ -112,9 +112,20 @@ task before `compileJava` for each source set and writes the debugging line map 
 The extension in [vscode/](vscode/README.md) edits `.jasync` files with errors as you type, writes the generated
 Java on save, and works together with the Java extension (`redhat.java`), so that Java files see the async
 classes. It also navigates from `.jasync` into the JDK and libraries, finds references and the call hierarchy through the
-Java extension, and warns when the project uses another JavaAsync version than the extension. It is not published; build the
-VSIX with `npm run package` in `vscode/`. Setup, navigation, tests and limits are in [docs/vscode.md](docs/vscode.md); a
-project to try is [samples/vscode-sample](samples/vscode-sample/README.md).
+Java extension, and warns when the project uses another JavaAsync version than the extension. It is not on the Marketplace; install
+the VSIX in the repository, [vscode/dist/javaasync-0.9.0.vsix](vscode/dist/javaasync-0.9.0.vsix), with
+`code --install-extension javaasync-0.9.0.vsix`, or build it with `npm run package` in `vscode/`. Setup, navigation,
+tests and limits are in [docs/vscode.md](docs/vscode.md); a project to try is
+[samples/vscode-sample](samples/vscode-sample/README.md).
+
+### Eclipse
+
+The plugin in [eclipse/](eclipse/) gives Eclipse 2026-12 the same features: errors as you type, completion, hover and
+quick fixes in `.jasync` files (through LSP4E and the same language server), the generated Java on save for JDT,
+generated files redirected to their `.jasync` source, and breakpoints in `.jasync` files. Maven projects are set up by
+m2e, Gradle projects by Buildship. It is not on a p2 site or the Eclipse Marketplace; build the update site with
+`./mvnw -f eclipse/pom.xml verify` and install the zip with **Help > Install New Software > Add > Archive**. Setup,
+features, debugging and limits are in [docs/eclipse.md](docs/eclipse.md).
 
 ### Reading and debugging generated code
 
@@ -127,7 +138,7 @@ Each state is marked
 `// line N` and each suspension `// await, line N`, with line numbers referring to
 the source. Local variables are fields of a local class `$Frame`, so a debugger
 shows them as `$frame.name`. Breakpoints can be set in `.jasync` files; see
-[docs/vscode.md](docs/vscode.md#debugging).
+[docs/vscode.md](docs/vscode.md#debugging) and [docs/eclipse.md](docs/eclipse.md#debugging).
 
 ## Limitations
 
@@ -166,7 +177,8 @@ JavaAsync/
 ├── javaasync-gradle-plugin/ the Gradle plugin dev.javaasync (a separate Gradle build, not in the Maven reactor)
 ├── javaasync-language-server/  language server (LSP over stdio): diagnostics as you type, Java on save
 ├── vscode/                  the Visual Studio Code extension (TypeScript, built with npm, not part of Maven)
+├── eclipse/                 the Eclipse plugin (Tycho build: bundle, feature, p2 update site, tests; not part of the reactor)
 ├── examples/                sample .jasync sources, checked by the tests
 └── docs/                    language-spec.md (the language contract), interop.md (JDK APIs, threads,
-                             cancellation), vscode.md, build-integration.md, articles/
+                             cancellation), vscode.md, eclipse.md, build-integration.md, articles/
 ```
