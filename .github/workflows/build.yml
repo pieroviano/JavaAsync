@@ -19,6 +19,11 @@ jobs:
           distribution: temurin
           java-version: ${{ matrix.java }}
           cache: maven
+      - name: Cache the Maven distribution that the wrapper downloads (the download from Maven Central fails now and then)
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Extract a plain Java corpus from the JDK sources
         run: |
           mkdir -p "$RUNNER_TEMP/corpus"

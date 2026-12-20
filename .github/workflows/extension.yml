@@ -27,6 +27,11 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      - name: Cache the Maven distribution that the wrapper downloads (the download from Maven Central fails now and then)
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -87,6 +92,11 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      - name: Cache the Maven distribution that the wrapper downloads (the download from Maven Central fails now and then)
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Install the compiler into the local Maven repository (the plugin depends on it)
         # On Windows the wrapper's sh script fails its checksum check of the Maven download; mvnw.cmd does not.
         run: ${{ runner.os == 'Windows' && './mvnw.cmd' || './mvnw' }} --batch-mode install -DskipTests -Dinvoker.skip=true -pl javaasync-compiler,javaasync-smap -am
