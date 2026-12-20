@@ -36,6 +36,7 @@
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.m2e.jdt</artifactId></dependency>
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.m2e.maven.runtime</artifactId></dependency>
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.buildship.core</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.jdt.ui</artifactId></dependency>
                     </dependencies>
                 </configuration>
             </plugin>
