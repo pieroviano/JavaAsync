@@ -174,7 +174,7 @@ Maven itself does not need it (it registers the folder, and adding it twice does
 
 ## Eclipse: m2e, Buildship and plain projects
 
-The JavaAsync plugin for Eclipse (phase 3 of [the Eclipse plan](plans/Eclipse-Integration-Plan.md)) sends the layout of every
+The JavaAsync plugin for Eclipse ([eclipse.md](eclipse.md)) sends the layout of every
 Java project that has `.jasync` files to the language server (`javaasync/configure`): the class path and the Java source folders from
 JDT's resolved class path, the generated folders, the output folders of the project, and the release from the project's compiler
 compliance. It sends it again when a class path changes. The server writes the generated Java on save; the plugin then refreshes the
