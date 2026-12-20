@@ -22,12 +22,20 @@
                     <useUIHarness>true</useUIHarness>
                     <useUIThread>false</useUIThread>
                     <trimStackTrace>false</trimStackTrace>
-                    <argLine>-Xmx1g</argLine>
+                    <argLine>-Xmx1g -Djavaasync.repo=${project.basedir}/../..</argLine>
+                    <bundleStartLevel>
+                        <bundle><id>org.eclipse.m2e.jdt</id><level>4</level><autoStart>true</autoStart></bundle>
+                        <bundle><id>org.eclipse.m2e.core</id><level>4</level><autoStart>true</autoStart></bundle>
+                        <bundle><id>org.eclipse.buildship.core</id><level>4</level><autoStart>true</autoStart></bundle>
+                    </bundleStartLevel>
                     <dependencies>
                         <dependency><type>eclipse-plugin</type><artifactId>javaasync.eclipse</artifactId></dependency>
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.lsp4e</artifactId></dependency>
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.tm4e.language_pack</artifactId></dependency>
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.ui.genericeditor</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.m2e.jdt</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.m2e.maven.runtime</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.buildship.core</artifactId></dependency>
                     </dependencies>
                 </configuration>
             </plugin>
