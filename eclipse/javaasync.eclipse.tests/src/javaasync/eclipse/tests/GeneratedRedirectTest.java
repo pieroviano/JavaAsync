@@ -106,7 +106,18 @@ public class GeneratedRedirectTest {
     public static void cleanUp() throws Exception {
         TestSupport.closeEditors();
         if (project != null && project.exists()) {
-            project.delete(true, true, null);
+            // On Windows the server can still hold the generated file for a moment.
+            for (int attempt = 1;; attempt++) {
+                try {
+                    project.delete(true, true, null);
+                    break;
+                } catch (org.eclipse.core.runtime.CoreException e) {
+                    if (attempt == 5) {
+                        throw e;
+                    }
+                    Thread.sleep(1000);
+                }
+            }
         }
     }
 
