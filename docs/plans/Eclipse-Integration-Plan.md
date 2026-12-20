@@ -221,24 +221,38 @@ the JustJ JRE, the grammar change against the VS Code tests.
 
 ## Phase 5: debugging
 
-- **SMAP builder:** a project builder `javaasync.eclipse.smapBuilder`, added to Java projects that have
-  `.jasync` files, and ordered after `org.eclipse.jdt.core.javabuilder`. After every build it calls
-  `javaasync/injectSmap` for the project's output folders, so the class files that ECJ just wrote get their line maps.
-  The builder is idempotent: the server only rewrites classes whose SMAP changed. On a launch, check that no build is
-  still pending, so a launch never starts on classes without maps.
-- **Breakpoints in `.jasync` files:** a toggle-breakpoints adapter for the Generic Editor on `.jasync` files, which
-  creates a stratum breakpoint (stratum `JavaAsync`, the class pattern of the generated class, the `.jasync` line),
-  following S4. Show breakpoint markers in the ruler, and enable, disable and remove them from the Breakpoints view as
-  for Java breakpoints.
-- **Stopped in a frame of the JavaAsync stratum:** the Debug view and the editor show the `.jasync` file and line, with
-  the source lookup set up as S4 found. When stopped in a frame without a map, open the mapped `.jasync` line, as
-  `debug.ts` does.
-- **Variables:** frame variables appear under `$frame`, as in VS Code. Document it the same way.
-- **Tests:**
-  - launch the fixture's main class under the debugger;
-  - check that a breakpoint in a `.jasync` file binds and stops on the right line, before and after an `await`;
-  - step over an `await`;
-  - check the stack frame label shows `Greeter.jasync:N`.
+Implemented, with the tests in `DebugTest`.
+
+- **SMAP builder:** a project builder `javaasync.eclipse.smapBuilder`, added by `SmapBuilderInstaller` to Java projects
+  that have `.jasync` files, after `org.eclipse.jdt.core.javabuilder` in the build spec. After every build it writes the
+  SMAP of each generated file (`Name.java.smap` next to it) into the class files that ECJ just wrote.
+  - It reads the source folders and the output folder of each from JDT (`IClasspathEntry.getOutputLocation()`, else the
+    project's): m2e has `target/classes`, Buildship `bin/main` and `bin/test`.
+  - It injects in process, with `SmapInjector` from the bundled server jar (own class loader), not through
+    `javaasync/injectSmap`. That works without a running server and without the server knowing the output folders. The
+    server's own periodic injection stays and writes identical maps.
+  - It is idempotent and never fails a build. The preference "inject SMAP before launch" switches it off.
+  - `LaunchBuildWait` makes a debug launch wait (at most a minute) for an automatic build that is still pending.
+- **Breakpoints in `.jasync` files:** a toggle target for the Generic Editor (`toggleBreakpointsTargetFactories`) creates
+  `JDIDebugModel.createStratumBreakpoint(file, "JavaAsync", <file name>, <path from the SMAP>, "<pkg>.<Class>*", line, ...)`.
+  Toggling again removes it; enabling, disabling and removing work from the Breakpoints view as for Java breakpoints.
+  `ProjectScopedBreakpoints` installs such a breakpoint only in launches whose project has the breakpoint's project on its
+  class path: stratum breakpoints match by class name and source path, so two projects with the same class and the same
+  relative path would otherwise stop in each other's run.
+- **Stopped in a frame of the JavaAsync stratum:** the Debug view and the editor show the `.jasync` file and line.
+  The label is `Greeter.jasync line: N`. No source container is added: `JavaProjectSourceContainer` resolves the project-root
+  relative path of the SMAP, in the project that has the class (also a referenced project).
+- **Stopped in a frame without a map:** `StoppedInGeneratedSource` opens the `.jasync` line from `javaasync/sourceLocation`
+  (preference `debug.openSourceWhenStoppedInGenerated`: `auto`, `ask`, `never`), as `debug.ts` does.
+- **Variables:** frame variables appear under `$frame`, as in VS Code.
+- **Known behavior, to document in `docs/eclipse.md`:** a breakpoint stops once per generated location that the SMAP maps
+  to its line (the method, `$Frame` and the lambdas), so a line can stop more than once. Variables that live across an
+  `await` are fields of `$frame`.
+- **Tests (`DebugTest`):** the builder's place after the Java builder; the map in the output folders of m2e and Buildship
+  layouts, and after an ECJ rebuild (with a control that shows ECJ drops it); the toggle adapter; a launch that stops on
+  the right line before and after an `await`; step over an `await`; the frame label in a real workbench; the editor that
+  opens on suspend (Debug perspective); a `.jasync` file in a referenced project; two projects with the same relative path;
+  a frame without a map that opens the `.jasync` line.
 
 ## Phase 6: tests written in `.jasync`
 
@@ -282,7 +296,7 @@ the JustJ JRE, the grammar change against the VS Code tests.
 | Risk | Mitigation |
 |---|---|
 | ECJ rejects or miscompiles generated code (S1) | Check first. Fix the generator to emit code both compilers accept, or reject the construct with a diagnostic when ECJ is the target. Keep an ECJ compile test in the compiler's own test suite. |
-| Stratum breakpoints or source lookup do not work in JDT (S4) | Fall back to mapped Java breakpoints in the generated file, as VS Code does with the redirect on stop. |
+| Stratum breakpoints or source lookup do not work in JDT (S4) | Resolved: stratum breakpoints bind, stop and resolve their source (phase 5, `DebugTest`). |
 | LSP4E lacks a feature, for example semantic tokens in the Generic Editor | List it as a limitation, or implement it in the plugin, using TM4E colors as the baseline. |
 | JustJ JRE has no `jdk.compiler`, so the server cannot run inside Eclipse's JVM | Always start the server as a separate process on a JDK 25+, and report clearly when there is none. |
 | Two writers: m2e running the Maven plugin, and the server on save | The same situation as VS Code with jdt.ls. Both write identical output, and the server only writes when the content changed (`writeIfChanged`). |
