@@ -38,6 +38,10 @@
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.buildship.core</artifactId></dependency>
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.jdt.ui</artifactId></dependency>
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.jdt.debug.ui</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.jdt.junit.core</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.jdt.junit.runtime</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.jdt.junit5.runtime</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.jdt.junit6.runtime</artifactId></dependency>
                     </dependencies>
                 </configuration>
             </plugin>
