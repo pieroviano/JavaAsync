@@ -63,11 +63,12 @@ public class GeneratedRedirectTest {
         TestSupport.autoBuildOff();
         GeneratedRedirect.install();
         project = TestSupport.javaProject("navigation");
-        TestSupport.folder(project, "gen");
+        // The folder that the project sync (ProjectLayout) also takes as the generated root: its configuration agrees.
+        TestSupport.folder(project, "target/generated-sources/javaasync");
         java = JavaCore.create(project);
         java.setRawClasspath(new IClasspathEntry[] {
                 JavaCore.newSourceEntry(project.getFolder("src/main/java").getFullPath()),
-                JavaCore.newSourceEntry(project.getFolder("gen").getFullPath()),
+                JavaCore.newSourceEntry(project.getFolder("target/generated-sources/javaasync").getFullPath()),
                 JavaRuntime.getDefaultJREContainerEntry() }, project.getFolder("bin").getFullPath(), null);
         source = TestSupport.file(project, "src/main/jasync/nav/Greeter.jasync", SOURCE);
 
@@ -86,7 +87,7 @@ public class GeneratedRedirectTest {
         ask(document, (w, s) -> {
             JavaAsyncApi.ProjectConfig config = new JavaAsyncApi.ProjectConfig(root);
             config.sourceRoots = List.of(project.getFolder("src/main/jasync").getLocation().toString());
-            config.generatedRoot = project.getFolder("gen").getLocation().toString();
+            config.generatedRoot = project.getFolder("target/generated-sources/javaasync").getLocation().toString();
             ((JavaAsyncApi) s).configure(new JavaAsyncApi.ConfigureParams(List.of(config)));
             return CompletableFuture.completedFuture(true);
         });
@@ -95,7 +96,7 @@ public class GeneratedRedirectTest {
         assertEquals("failed: " + result.failedUris, 0, result.failed);
         assertEquals("generated", 1, result.generated);
         project.refreshLocal(IResource.DEPTH_INFINITE, null);
-        generated = project.getFile("gen/nav/Greeter.java");
+        generated = project.getFile("target/generated-sources/javaasync/nav/Greeter.java");
         assertTrue("generated", generated.exists());
         assertTrue(until(() -> GeneratedSources.isGenerated(generated), 10));
         TestSupport.closeEditors();
