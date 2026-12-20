@@ -1,0 +1,45 @@
+name: eclipse
+
+# The Eclipse plugin: the Tycho build, its tests and the p2 update site as a zip. Nothing here publishes.
+# The compiler's ECJ tests (EcjCompilationTest and the ecj-21 and ecj-25 executions) run in the build workflow.
+# The Tycho build needs the network (download.eclipse.org) to resolve the target platform.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  eclipse:
+    name: eclipse on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build the language server (the plugin bundles its jar)
+        # On Windows the wrapper's sh script fails its checksum check of the Maven download; mvnw.cmd does not.
+        run: ${{ runner.os == 'Windows' && './mvnw.cmd' || './mvnw' }} --batch-mode install -DskipTests -Dinvoker.skip=true
+      - name: Tycho build and tests (Linux needs a display)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ./mvnw --batch-mode -f eclipse/pom.xml verify
+      - name: Tycho build and tests
+        if: runner.os != 'Linux'
+        run: ${{ runner.os == 'Windows' && './mvnw.cmd' || './mvnw' }} --batch-mode -f eclipse/pom.xml verify
+      - name: Keep the update site
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: javaasync-eclipse-update-site
+          path: eclipse/javaasync.eclipse.repository/target/*.zip
+          if-no-files-found: error

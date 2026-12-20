@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?eclipse version="3.4"?>
+<plugin>
+   <!-- base-type: the Generic Editor's contributions bind to org.eclipse.core.runtime.text. -->
+   <extension point="org.eclipse.core.contenttype.contentTypes">
+      <content-type id="jasync" name="JavaAsync" base-type="org.eclipse.core.runtime.text"
+            file-extensions="jasync" priority="normal"/>
+   </extension>
+   <extension point="org.eclipse.ui.editors">
+      <editorContentTypeBinding contentTypeId="javaasync.eclipse.jasync"
+            editorId="org.eclipse.ui.genericeditor.GenericEditor"/>
+   </extension>
+   <extension point="org.eclipse.tm4e.registry.grammars">
+      <grammar scopeName="source.jasync" path="grammars/jasync.tmLanguage.json"/>
+      <scopeNameContentTypeBinding contentTypeId="javaasync.eclipse.jasync" scopeName="source.jasync"/>
+   </extension>
+   <extension point="org.eclipse.tm4e.languageconfiguration.languageConfigurations">
+      <languageConfiguration contentTypeId="javaasync.eclipse.jasync" path="language-configuration.json"/>
+   </extension>
+</plugin>

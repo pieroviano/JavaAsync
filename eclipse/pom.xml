@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Eclipse plugin. A Tycho (manifest-first) build, separate from the Maven reactor in the repository root, like
+  vscode/ and javaasync-gradle-plugin/. It needs the network to resolve the target platform.
+
+  Build the language server first:  ./mvnw install -DskipTests -Dinvoker.skip=true
+  Then:                             ./mvnw -f eclipse/pom.xml verify
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>javaasync.eclipse</groupId>
+    <artifactId>javaasync.eclipse.parent</artifactId>
+    <!-- Same as the project version in ../pom.xml. The bundles use 0.5.0.qualifier. -->
+    <version>0.5.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+    <name>JavaAsync for Eclipse</name>
+
+    <modules>
+        <module>target-platform</module>
+        <module>javaasync.eclipse</module>
+        <module>javaasync.eclipse.feature</module>
+        <module>javaasync.eclipse.repository</module>
+        <module>javaasync.eclipse.tests</module>
+    </modules>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- Pinned, no range. -->
+        <tycho.version>5.0.4</tycho.version>
+        <!-- The language server jar that the plugin bundles: the exact current version of the main build. -->
+        <javaasync.version>${project.version}</javaasync.version>
+    </properties>
+
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-resources-plugin</artifactId>
+                    <version>3.5.0</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-clean-plugin</artifactId>
+                    <version>3.5.0</version>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+        <plugins>
+            <plugin>
+                <groupId>org.eclipse.tycho</groupId>
+                <artifactId>tycho-maven-plugin</artifactId>
+                <version>${tycho.version}</version>
+                <extensions>true</extensions>
+            </plugin>
+            <plugin>
+                <groupId>org.eclipse.tycho</groupId>
+                <artifactId>target-platform-configuration</artifactId>
+                <version>${tycho.version}</version>
+                <configuration>
+                    <target>
+                        <artifact>
+                            <groupId>javaasync.eclipse</groupId>
+                            <artifactId>javaasync.eclipse.target</artifactId>
+                            <version>${project.version}</version>
+                        </artifact>
+                    </target>
+                    <environments>
+                        <environment><os>win32</os><ws>win32</ws><arch>x86_64</arch></environment>
+                        <environment><os>linux</os><ws>gtk</ws><arch>x86_64</arch></environment>
+                        <environment><os>macosx</os><ws>cocoa</ws><arch>x86_64</arch></environment>
+                        <environment><os>macosx</os><ws>cocoa</ws><arch>aarch64</arch></environment>
+                    </environments>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.eclipse.tycho</groupId>
+                <artifactId>tycho-compiler-plugin</artifactId>
+                <version>${tycho.version}</version>
+            </plugin>
+        </plugins>
+    </build>
+</project>

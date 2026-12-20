@@ -23,3 +23,9 @@ vscode/.vscode-test/
 # Gradle plugin
 javaasync-gradle-plugin/build/
 javaasync-gradle-plugin/.gradle/
+
+# Eclipse plugin: the language server and the grammar are copied into the bundle by the build
+eclipse/javaasync.eclipse/server/
+eclipse/javaasync.eclipse/grammars/
+eclipse/javaasync.eclipse/language-configuration.json
+eclipse/javaasync.eclipse/bin/

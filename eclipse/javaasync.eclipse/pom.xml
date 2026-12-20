@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>javaasync.eclipse</groupId>
+        <artifactId>javaasync.eclipse.parent</artifactId>
+        <version>0.5.0-SNAPSHOT</version>
+    </parent>
+    <artifactId>javaasync.eclipse</artifactId>
+    <packaging>eclipse-plugin</packaging>
+    <name>JavaAsync for Eclipse: plugin</name>
+
+    <properties>
+        <javaasync.server.jar>${project.basedir}/../../javaasync-language-server/target/javaasync-language-server-${javaasync.version}-all.jar</javaasync.server.jar>
+    </properties>
+
+    <build>
+        <plugins>
+            <!-- The copied files are build output in the source tree (the bundle needs them at its root). -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-clean-plugin</artifactId>
+                <configuration>
+                    <filesets>
+                        <fileset><directory>server</directory></fileset>
+                        <fileset><directory>grammars</directory></fileset>
+                        <fileset><directory>.</directory><includes><include>language-configuration.json</include></includes></fileset>
+                    </filesets>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.1.0</version>
+                <executions>
+                    <execution>
+                        <id>bundle-server-and-grammar</id>
+                        <phase>generate-resources</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <target>
+                                <!-- Exactly the current version, never the first match: a stale jar must not be bundled. -->
+                                <fail message="Language server jar not found: ${javaasync.server.jar}. Run ./mvnw install -DskipTests -Dinvoker.skip=true in the repository root first.">
+                                    <condition><not><available file="${javaasync.server.jar}"/></not></condition>
+                                </fail>
+                                <delete dir="${project.basedir}/server"/>
+                                <mkdir dir="${project.basedir}/server"/>
+                                <copy file="${javaasync.server.jar}" tofile="${project.basedir}/server/javaasync-language-server.jar"/>
+                                <mkdir dir="${project.basedir}/grammars"/>
+                                <copy file="${project.basedir}/../../vscode/syntaxes/jasync.tmLanguage.json" todir="${project.basedir}/grammars"/>
+                                <copy file="${project.basedir}/../../vscode/language-configuration.json" todir="${project.basedir}"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

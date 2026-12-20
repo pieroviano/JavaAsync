@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feature id="javaasync.eclipse.feature"
+         label="JavaAsync"
+         version="0.5.0.qualifier"
+         provider-name="JavaAsync">
+
+   <description>
+      async/await for Java: edits .jasync files in Eclipse, generates plain Java on CompletableFuture and debugs the .jasync source.
+   </description>
+
+   <copyright>
+      JavaAsync
+   </copyright>
+
+   <license url="https://github.com/">
+      See the LICENSE file of the JavaAsync project.
+   </license>
+
+   <requires>
+      <import plugin="org.eclipse.lsp4e" version="0.20.1" match="compatible"/>
+      <import plugin="org.eclipse.tm4e.registry"/>
+      <import plugin="org.eclipse.tm4e.language_pack"/>
+      <import plugin="org.eclipse.jdt.core"/>
+   </requires>
+
+   <plugin
+         id="javaasync.eclipse"
+         download-size="0"
+         install-size="0"
+         version="0.0.0"
+         unpack="false"/>
+
+</feature>
