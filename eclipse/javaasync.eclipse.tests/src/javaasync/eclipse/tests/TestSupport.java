@@ -21,6 +21,7 @@ import org.eclipse.core.resources.IWorkspaceDescription;
 import org.eclipse.core.resources.ResourcesPlugin;
 import org.eclipse.core.runtime.IPath;
 import org.eclipse.core.runtime.Path;
+import org.eclipse.core.runtime.jobs.Job;
 import org.eclipse.jdt.core.IClasspathEntry;
 import org.eclipse.jdt.core.IJavaProject;
 import org.eclipse.jdt.core.JavaCore;
@@ -117,7 +118,9 @@ final class TestSupport {
 
     static IFile file(IProject project, String path, String text) throws Exception {
         IPath p = new Path(path);
-        folder(project, p.removeLastSegments(1).toString());
+        if (p.segmentCount() > 1) {
+            folder(project, p.removeLastSegments(1).toString());
+        }
         IFile file = project.getFile(p);
         file.create(new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)), true, null);
         return file;
@@ -192,6 +195,49 @@ final class TestSupport {
     static void closeEditors() throws Exception {
         ui(() -> {
             PlatformUI.getWorkbench().getWorkbenchWindows()[0].getActivePage().closeAllEditors(false);
+            return null;
+        });
+    }
+
+    /** Like {@link #javaProject(String)}, with the compiler compliance of a project that targets this Java release. */
+    static IProject javaProject(String name, String release) throws Exception {
+        IProject project = javaProject(name);
+        IJavaProject java = JavaCore.create(project);
+        java.setOption(JavaCore.COMPILER_COMPLIANCE, release);
+        java.setOption(JavaCore.COMPILER_SOURCE, release);
+        java.setOption(JavaCore.COMPILER_CODEGEN_TARGET_PLATFORM, release);
+        return project;
+    }
+
+    /** The problem markers of a resource with this severity, as "line: message". */
+    static List<String> problems(IResource resource, int severity) throws Exception {
+        List<String> result = new ArrayList<>();
+        for (IMarker marker : resource.findMarkers(IMarker.PROBLEM, true, IResource.DEPTH_INFINITE)) {
+            if (marker.getAttribute(IMarker.SEVERITY, -1) == severity) {
+                result.add(marker.getAttribute(IMarker.LINE_NUMBER, 0) + ": " + marker.getAttribute(IMarker.MESSAGE, ""));
+            }
+        }
+        return result;
+    }
+
+    static void build(IProject project) throws Exception {
+        project.build(org.eclipse.core.resources.IncrementalProjectBuilder.FULL_BUILD, null);
+        Job.getJobManager().join(ResourcesPlugin.FAMILY_AUTO_BUILD, null);
+    }
+
+    /** Saves the editor on the UI thread; this is what sends didSave to the server. */
+    static void save(IEditorPart editor) throws Exception {
+        ui(() -> {
+            editor.doSave(null);
+            return null;
+        });
+    }
+
+    /** Replaces the whole text of the editor's document. */
+    static void setText(IEditorPart editor, String text) throws Exception {
+        IDocument document = document(editor);
+        ui(() -> {
+            document.set(text);
             return null;
         });
     }

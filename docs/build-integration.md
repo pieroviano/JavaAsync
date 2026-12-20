@@ -171,3 +171,35 @@ folder of `generate-test` (observed with the Java extension 1.59.0). Add the fol
 ```
 
 Maven itself does not need it (it registers the folder, and adding it twice does nothing).
+
+## Eclipse: m2e, Buildship and plain projects
+
+The JavaAsync plugin for Eclipse (phase 3 of [the Eclipse plan](plans/Eclipse-Integration-Plan.md)) sends the layout of every
+Java project that has `.jasync` files to the language server (`javaasync/configure`): the class path and the Java source folders from
+JDT's resolved class path, the generated folders, the output folders of the project, and the release from the project's compiler
+compliance. It sends it again when a class path changes. The server writes the generated Java on save; the plugin then refreshes the
+generated folders and marks the files derived, so that JDT builds them at once and Eclipse warns before they are edited.
+
+- **Maven (m2e).** m2e runs `generate` and `generate-test` on import and on incremental builds, and makes
+  `target/generated-sources/javaasync` a source folder. The test folder `target/generated-test-sources/javaasync` is a source folder
+  only with the `build-helper-maven-plugin` goal `add-test-source`, as described in
+  [Eclipse, VS Code and the generated test folder](#eclipse-vs-code-and-the-generated-test-folder). The plugin puts a warning on the
+  `pom.xml` (Problems view) when `src/test/jasync` exists and the folder is not a source folder. Run Maven > Update Project after
+  adding the plugin.
+- **Gradle (Buildship).** Buildship makes `build/generated-sources/javaasync` and `build/generated-test-sources/javaasync` source
+  folders, with the outputs `bin/main` and `bin/test`. A JDT build does not run Gradle, so in the IDE the generated Java comes from the
+  language server (generate on save); Gradle writes the same files in a Gradle build. To use a SNAPSHOT of the plugin, `settings.gradle`
+  needs `pluginManagement { repositories { mavenLocal(); gradlePluginPortal() } }`.
+- **A project without `pom.xml` or Gradle build file.** The plugin adds `target/generated-sources/javaasync` (and the test folder, if
+  `src/test/jasync` exists) as source folders, unless the preference *Add the generated folders to the source paths* is off.
+- **Warnings of the Eclipse compiler.** The generated code compiles with ECJ with no errors, but ECJ reports optional warnings ("The
+  value of the field `$Frame.x` is not used"). The plugin sets the class path attribute `ignore_optional_problems` on the generated
+  source folders, which hides them. m2e and Buildship rewrite the class path entries on Update Project and on synchronize; the plugin
+  puts the attribute back as soon as it sees the change (both were tested).
+- **Version check.** A project that builds with another version of the Maven or Gradle plugin than the bundled compiler gets a warning on
+  its `pom.xml` or `build.gradle[.kts]`; the preference *Warn when the build plugin version differs from the bundled compiler* turns it off.
+- **Known side effects of m2e.** m2e puts a "Failed to execute mojo" problem on the `pom.xml` when the plugin reports an error in a
+  `.jasync` file; it duplicates the problem that the editor shows on the `.jasync` file, and is not filtered. On the first import with
+  *Build automatically* off, the `generate-test` goal can report a transient error that goes away with the first build.
+- **Regenerate All** fails for a file when it, or a file that it uses, has errors: the server generates a file only if every `.jasync` file
+  it needs is free of errors. The command names those files.

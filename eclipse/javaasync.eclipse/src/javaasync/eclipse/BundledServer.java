@@ -33,4 +33,15 @@ public final class BundledServer {
             throw new IOException(e);
         }
     }
+
+    /** The version of the bundled compiler (Implementation-Version of the server jar), or "dev" if the jar does not say. */
+    public static String version() {
+        try (java.util.jar.JarFile jar = new java.util.jar.JarFile(jar())) {
+            java.util.jar.Manifest manifest = jar.getManifest();
+            String version = manifest == null ? null : manifest.getMainAttributes().getValue("Implementation-Version");
+            return version == null ? "dev" : version;
+        } catch (IOException e) {
+            return "dev";
+        }
+    }
 }

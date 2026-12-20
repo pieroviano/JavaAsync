@@ -21,6 +21,8 @@ public interface JavaAsyncApi extends LanguageServer {
         public String testGeneratedRoot;
         public List<String> javaSourceRoots;
         public List<String> outputFolders;
+        /** The Java release of the project (its compiler compliance); informational, the server does not use it yet. */
+        public String release;
 
         public ProjectConfig() {
         }
