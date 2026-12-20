@@ -47,6 +47,8 @@ public class ServerProvider extends ProcessStreamConnectionProvider {
         JavaAsyncConsole.log("Language server: " + jar);
         JavaAsyncConsole.log("Runtime: " + jdk.java() + " (Java " + jdk.version() + ", from " + jdk.source() + ")");
         FileWatcher.install();
+        Startup.install();
+        ProjectSync.serverStarting();
         super.start();
         Process process = getProcess();
         if (process != null) {
