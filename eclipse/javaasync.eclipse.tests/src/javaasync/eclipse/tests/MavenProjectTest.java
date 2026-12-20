@@ -196,7 +196,7 @@ public class MavenProjectTest {
     public void d2_aPluginVersionThatDiffersFromTheBundledCompilerGetsAWarning() throws Exception {
         IFile pom = noHelper.getFile("pom.xml");
         Path file = pom.getLocation().toFile().toPath();
-        Files.writeString(file, Files.readString(file).replace("<version>0.5.0-SNAPSHOT</version>", "<version>0.4.0-SNAPSHOT</version>"));
+        Files.writeString(file, Files.readString(file).replace("<version>0.9.0-SNAPSHOT</version>", "<version>0.4.0-SNAPSHOT</version>"));
         pom.refreshLocal(IResource.DEPTH_ZERO, null);
         assertTrue("no version warning", TestSupport.until(() -> {
             try {
