@@ -21,6 +21,10 @@
       <import plugin="org.eclipse.tm4e.registry"/>
       <import plugin="org.eclipse.tm4e.language_pack"/>
       <import plugin="org.eclipse.jdt.core"/>
+      <import plugin="org.eclipse.jdt.launching"/>
+      <import plugin="org.eclipse.ui.console"/>
+      <import plugin="org.eclipse.ui.genericeditor"/>
+      <import plugin="com.google.gson"/>
    </requires>
 
    <plugin

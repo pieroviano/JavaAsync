@@ -25,6 +25,7 @@
                     <filesets>
                         <fileset><directory>server</directory></fileset>
                         <fileset><directory>grammars</directory></fileset>
+                        <fileset><directory>snippets</directory></fileset>
                         <fileset><directory>.</directory><includes><include>language-configuration.json</include></includes></fileset>
                     </filesets>
                 </configuration>
@@ -50,6 +51,8 @@
                                 <mkdir dir="${project.basedir}/grammars"/>
                                 <copy file="${project.basedir}/../../vscode/syntaxes/jasync.tmLanguage.json" todir="${project.basedir}/grammars"/>
                                 <copy file="${project.basedir}/../../vscode/language-configuration.json" todir="${project.basedir}"/>
+                                <mkdir dir="${project.basedir}/snippets"/>
+                                <copy file="${project.basedir}/../../vscode/snippets/jasync.code-snippets.json" todir="${project.basedir}/snippets"/>
                             </target>
                         </configuration>
                     </execution>

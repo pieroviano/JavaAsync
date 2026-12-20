@@ -18,12 +18,16 @@
                 <artifactId>tycho-surefire-plugin</artifactId>
                 <version>${tycho.version}</version>
                 <configuration>
-                    <!-- Headless OSGi tests first. UI tests later set useUIHarness=true and useUIThread=false. -->
-                    <useUIHarness>false</useUIHarness>
+                    <!-- The editor tests need a workbench; the tests run on their own thread, not on the UI thread. -->
+                    <useUIHarness>true</useUIHarness>
+                    <useUIThread>false</useUIThread>
                     <trimStackTrace>false</trimStackTrace>
                     <argLine>-Xmx1g</argLine>
                     <dependencies>
                         <dependency><type>eclipse-plugin</type><artifactId>javaasync.eclipse</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.lsp4e</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.tm4e.language_pack</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.ui.genericeditor</artifactId></dependency>
                     </dependencies>
                 </configuration>
             </plugin>

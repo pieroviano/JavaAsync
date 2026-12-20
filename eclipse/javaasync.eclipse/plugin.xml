@@ -17,4 +17,58 @@
    <extension point="org.eclipse.tm4e.languageconfiguration.languageConfigurations">
       <languageConfiguration contentTypeId="javaasync.eclipse.jasync" path="language-configuration.json"/>
    </extension>
+
+   <!-- The language server. languageId is the VS Code language id. -->
+   <extension point="org.eclipse.lsp4e.languageServer">
+      <server id="javaasync.eclipse.server" label="JavaAsync"
+            class="javaasync.eclipse.ServerProvider"
+            serverInterface="javaasync.eclipse.JavaAsyncApi"
+            launcherBuilder="javaasync.eclipse.LauncherBuilder"
+            singleton="true"/>
+      <contentTypeMapping contentType="javaasync.eclipse.jasync" id="javaasync.eclipse.server" languageId="jasync"/>
+   </extension>
+
+   <!-- The snippets of the VS Code extension, as templates. -->
+   <extension point="org.eclipse.ui.genericeditor.contentAssistProcessors">
+      <contentAssistProcessor class="javaasync.eclipse.JasyncTemplateProcessor"
+            contentType="javaasync.eclipse.jasync"/>
+   </extension>
+
+   <extension point="org.eclipse.core.runtime.preferences">
+      <initializer class="javaasync.eclipse.PreferenceInitializer"/>
+   </extension>
+   <extension point="org.eclipse.ui.preferencePages">
+      <page id="javaasync.eclipse.preferences" name="JavaAsync"
+            class="javaasync.eclipse.JavaAsyncPreferencePage"/>
+   </extension>
+
+   <extension point="org.eclipse.ui.commands">
+      <category id="javaasync.eclipse.category" name="JavaAsync"/>
+      <command id="javaasync.eclipse.restartServer" categoryId="javaasync.eclipse.category"
+            name="JavaAsync: Restart Language Server"
+            description="Stops the JavaAsync language server and starts a new one"/>
+      <command id="javaasync.eclipse.showOutput" categoryId="javaasync.eclipse.category"
+            name="JavaAsync: Show Output"
+            description="Opens the JavaAsync console"/>
+   </extension>
+   <extension point="org.eclipse.ui.handlers">
+      <handler commandId="javaasync.eclipse.restartServer" class="javaasync.eclipse.RestartServerHandler"/>
+      <handler commandId="javaasync.eclipse.showOutput" class="javaasync.eclipse.ShowOutputHandler"/>
+   </extension>
+   <!-- In the context menu of the editor, for .jasync files. -->
+   <extension point="org.eclipse.ui.menus">
+      <menuContribution locationURI="popup:#TextEditorContext?after=additions">
+         <menu id="javaasync.eclipse.menu" label="JavaAsync">
+            <command commandId="javaasync.eclipse.restartServer" style="push"/>
+            <command commandId="javaasync.eclipse.showOutput" style="push"/>
+            <visibleWhen checkEnabled="false">
+               <with variable="activeEditorInput">
+                  <adapt type="org.eclipse.core.resources.IResource">
+                     <test property="org.eclipse.core.resources.contentTypeId" value="javaasync.eclipse.jasync"/>
+                  </adapt>
+               </with>
+            </visibleWhen>
+         </menu>
+      </menuContribution>
+   </extension>
 </plugin>
