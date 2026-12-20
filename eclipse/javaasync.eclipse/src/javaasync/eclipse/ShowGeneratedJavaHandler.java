@@ -20,6 +20,8 @@ public class ShowGeneratedJavaHandler extends AbstractHandler {
                         + "or it is not in a JavaAsync source folder.");
                 return;
             }
+            // Opened on purpose: the redirect of generated files must not replace it by its source.
+            GeneratedRedirect.suppress(location.file());
             GeneratedFiles.fireShown(location.file());
             GeneratedCommands.revealLater(location);
         });

@@ -252,6 +252,8 @@ public class GeneratedFilesTest {
 
     @Test
     public void d2_openSourceOpensTheJasyncFileAtTheMatchingLine() throws Exception {
+        // A generated file opened plain and then clicked into is not redirected to its source (GeneratedRedirect).
+        javaasync.eclipse.GeneratedRedirect.suppress(generated);
         IEditorPart java = TestSupport.open(generated);
         select(java, lineOf(document(java), "doubled + 1"));
         IHandlerService handlers = PlatformUI.getWorkbench().getService(IHandlerService.class);
