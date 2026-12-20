@@ -28,6 +28,7 @@
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.lsp4e</artifactId></dependency>
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.tm4e.language_pack</artifactId></dependency>
                         <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.ui.genericeditor</artifactId></dependency>
+                        <dependency><type>eclipse-plugin</type><artifactId>org.eclipse.jdt.ui</artifactId></dependency>
                     </dependencies>
                 </configuration>
             </plugin>

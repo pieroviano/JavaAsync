@@ -34,6 +34,11 @@
             contentType="javaasync.eclipse.jasync"/>
    </extension>
 
+   <!-- Redirects generated Java files to their source (navigation). -->
+   <extension point="org.eclipse.ui.startup">
+      <startup class="javaasync.eclipse.NavigationStartup"/>
+   </extension>
+
    <extension point="org.eclipse.core.runtime.preferences">
       <initializer class="javaasync.eclipse.PreferenceInitializer"/>
    </extension>
