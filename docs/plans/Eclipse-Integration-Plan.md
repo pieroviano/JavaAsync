@@ -61,6 +61,92 @@ done, the technologies named in this plan are the intended approach, not verifie
 | S5 | Does m2e add the generated main and test folders as source folders on import, and does Buildship do so for Gradle? | Import `samples/vscode-sample` and `vscode/test-fixtures/maven-project` with m2e, and a Gradle copy with Buildship. | If not, the plugin adds them through JDT (`IClasspathEntry`) on import, as the VS Code setting `generatedFolder.addToSourcePaths` does for VS Code. |
 | S6 | Which Eclipse release to support, which JRE it bundles, and whether that JRE has `jdk.compiler`. | Check the latest release's JustJ JRE. | Fixes the minimum Eclipse version and the JDK lookup order. |
 
+## Phase 0 results
+
+Decisions from the spikes S1 to S6, run on 2026-12-20. They replace the intended approaches above where they differ.
+
+### Release and versions
+
+- **Eclipse 2026-12 (platform 4.42, released 2026-12-09) is the minimum and only supported release.** Release repository:
+  `https://download.eclipse.org/releases/2026-12/202612091000/`. The IDE needs Java 25 (`-Dosgi.requiredJavaVersion=25`;
+  `org.eclipse.core.filesystem` requires `osgi.ee` JavaSE 25). The EPP Java package bundles JustJ JRE 25.0.5 with
+  `jdk.compiler`. Checked on Windows x86_64 only, not on Linux or macOS.
+- **Tycho 5.0.4**, the latest on Maven Central. Pin it, no range.
+- **LSP4E 0.20.1.202611300722** with LSP4J 1.0.0, and **TM4E 0.18.0.202608200919** plus `org.eclipse.tm4e.language_pack`
+  (provides `source.java`), all from the release repository.
+- **ECJ 3.47.0** (`org.eclipse.jdt:ecj`, `ecj.version` in the parent pom). JDT Core in the platform is 3.48.0, JDT Debug 3.27.0.
+- Orbit: `https://download.eclipse.org/tools/orbit/simrel/orbit-aggregation/2026-12/` (the dated path, not `/latest/`).
+  m2e 2.8.100 and Buildship 3.1.12 from the release repository.
+- Bundles: `Bundle-RequiredExecutionEnvironment: JavaSE-25`, version `0.5.0.qualifier`.
+- Versions come from the spikes. Only Tycho, ECJ and the repository URLs were re-checked online on 2026-12-20.
+
+### Results per spike
+
+- **S1, ECJ: passed, no compiler change.** ECJ compiles all 13 golden files at `--release 21` and `25` with 0 errors, and
+  `ExamplesTest` and `EquivalenceTest` (104 tests) pass on ECJ-compiled classes (surefire executions `ecj-21`, `ecj-25`).
+  ECJ warns only "The value of the field $Frame.x is not used" and "The value of the lambda parameter $v is not used";
+  JDT also shows "The label $machine is never explicitly referenced". Decision: keep the generator unchanged and keep the
+  permanent ECJ check (`EcjCompilationTest`, the two executions, the `KNOWN_ECJ_WARNING` allow-list). The plugin hides
+  these optional warnings in generated folders. Revisit `@SuppressWarnings("unused")` in the generator only if phase 3
+  cannot keep the Problems view clean. ECJ defaults to Java 1.8 without `--release`; in Eclipse the release comes from
+  the project's compiler compliance.
+- **S2, LSP4E: passed.** Generic Editor with the `languageServer` extension: `ProcessStreamConnectionProvider`,
+  `serverInterface` = an API interface with the five `javaasync/*` requests, `singleton=true`, no `clientImpl`. Verified:
+  diagnostics, quick fixes, hover, completion, semantic tokens, folding, outline, rename (locals and parameters only, the
+  server's limit), all custom messages, generate on save. Required: content type with base type
+  `org.eclipse.core.runtime.text`, and `Import-Package: org.eclipse.lsp4j.jsonrpc`. Not yet exercised, so phase 2 tests
+  cover them: document highlight, signature help, go to definition and hyperlinks, restart, several workspace folders,
+  file watching. Failures become limitations in `docs/eclipse.md`. `generateAll` fails for the whole package when one
+  document has errors (existing server behavior).
+- **S3, TM4E: works with a one-line grammar change.** TM4E qualifies the root scope as `source.jasync@<bundle>`, so the
+  injection selector `L:source.jasync - (...)` never matches. Change the shared
+  `vscode/syntaxes/jasync.tmLanguage.json` key to `L:source - (comment | string | meta.embedded.block.javadoc)`, provided
+  the VS Code grammar unit tests still pass (`npm run test:unit`). Fallback: the Eclipse build copies the file with the
+  selector rewritten. `vscode/language-configuration.json` loads unchanged. Token colors match Java's in a light and a
+  dark theme; on-screen colors were checked in the light theme only.
+- **S4, debugging: passed, no fallback to mapped Java breakpoints.**
+  `JDIDebugModel.createStratumBreakpoint(file, "JavaAsync", <SMAP file name>, <project-relative SMAP path>,
+  "<package>.<Class>*", line, -1, -1, 0, true, attrs)` on the `.jasync` `IFile`. Frames report the `.jasync` name and
+  line, and `JavaProjectSourceContainer` resolves the file with no extra source container; keep the server's
+  project-root-relative SMAP path. ECJ drops the SMAP on every build, so the SMAP builder after `javabuilder` is
+  required. The frame label is `Greeter.jasync line: N`. Accepted caveat: one source line can stop several times, once
+  per generated location mapped to it; documented as a limitation. Not verified, so phase 5 tests: the label in a real
+  workbench, the editor opening on suspend, a `.jasync` file in a referenced project, two projects with the same
+  relative path.
+- **S5, import: Maven main works, Maven test needs build-helper, Gradle works.** m2e runs `generate` and `generate-test`
+  on import and on incremental builds; `target/generated-sources/javaasync` becomes a source folder without a connector;
+  `target/generated-test-sources/javaasync` only with `build-helper:add-test-source` (already documented). Decision:
+  build-helper stays the documented requirement, and the plugin warns when a Maven project has `src/test/jasync` but the
+  generated test folder is not on the class path. An m2e configurator is an optional follow-up. Buildship makes both
+  generated folders source folders (outputs `bin/main`, `bin/test`); a JDT build does not run Gradle, so on Gradle the
+  generated files come from the server's generate on save. The SMAP builder reads output folders from JDT. m2e side
+  effects: a noisy `pom.xml` "Failed to execute mojo" marker duplicating the `.jasync` marker, and a transient
+  `generate-test` error on first import with auto build off. A Gradle build that uses the SNAPSHOT plugin needs
+  `pluginManagement { repositories { mavenLocal(); gradlePluginPortal() } }`.
+- **S6, release and JRE:** see above. The server always runs as a separate process. JDK lookup order: the preference,
+  then installed JREs (`JavaRuntime` VM installs of version 25 or later with `jdk.compiler`), then `JAVA_HOME`, then
+  Eclipse's own `java.home` if it has `jdk.compiler`. If none is found, show a clear error that links to the preference page.
+
+### Plan edits
+
+- Phase 1: Tycho 5.0.4, BREE JavaSE-25, target platform = 2026-12 release repository plus Orbit 2026-12. Tycho Surefire
+  tests use JUnit 4 (`Require-Bundle: org.junit`), as verified; JUnit 5 through `Import-Package` is unverified. Headless UI
+  tests use `getWorkbenchWindows()[0]` and `useUIThread=false`. Tycho needs the network (`-o` fails for source bundles).
+- Phase 2: grammar change above; tests for the rows S2 did not exercise.
+- Phase 3: the release comes from `IJavaProject.getOption(JavaCore.COMPILER_COMPLIANCE, true)`, never a default. Hide ECJ's
+  optional warnings in generated folders (for example the class path attribute `ignore_optional_problems`; verify it in JDT
+  Core 3.48, and that it survives m2e Update Project and Buildship synchronize). Fallback: a generator change adding
+  `@SuppressWarnings("unused")`, with deliberate golden file updates and removal of `KNOWN_ECJ_WARNING`.
+- Phase 5: no "source lookup set up as S4 found" (none is needed); expect the label `Greeter.jasync line: N`. Document
+  the multiple stops per line and that variables appear under `$frame`.
+- Phase 7: `docs/eclipse.md` lists Eclipse 2026-12 or later and a Java 25 runtime; `docs/build-integration.md` gets the
+  build-helper requirement and the Gradle note.
+- Risks: the S4 row is resolved (stratum breakpoints work). The JustJ row shrinks: the bundled JRE has `jdk.compiler` on
+  Windows.
+
+Not verified anywhere yet: JustJ `jdk.compiler` on Linux and macOS, the dark theme on screen, the whole IDE launched on
+the JustJ JRE, the grammar change against the VS Code tests.
+
 ## Phase 1: build skeleton
 
 - **A separate `eclipse/` build**, like `vscode/` and `javaasync-gradle-plugin/`. It is not part of the Maven reactor,
