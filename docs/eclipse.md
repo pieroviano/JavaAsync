@@ -133,7 +133,9 @@ the first limitation.
 
 The plugin's tests run in a real workbench (Tycho Surefire, headless, on Linux under Xvfb in CI) and cover: the bundle, the server
 as a process on the found JDK and its lifecycle (restart, several projects, a project created later), diagnostics as markers,
-hover, completion, signature help, go to definition and hyperlinks, highlights, the outline, the preferences, the JDK lookup, the project layout sent to the server, generated files, the redirect, a Maven
+hover, completion, signature help, go to definition and hyperlinks, highlights, the outline, semantic tokens
+(the server's `async`/`await` keyword tokens through LSP4E), folding (the viewer's projection annotations), quick fixes (the import fix for an unknown class, as a
+marker resolution that edits the document), rename of a local, the preferences, the JDK lookup, the project layout sent to the server, generated files, the redirect, a Maven
 project (m2e) and a Gradle project (Buildship), the version check, the grammar, the snippets, and debugging: the builder
 after the Java builder, the map in the output folders, breakpoints that bind and stop on the right line before and after an
 `await`, stepping over an `await`, the editor that opens on suspend, referenced projects and two projects with the same
