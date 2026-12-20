@@ -165,7 +165,7 @@ public class MavenProjectTest {
         IFile generated = fixture.getFile("target/generated-sources/javaasync/demo/Greeter.java");
         assertTrue("no new method in the generated Java", TestSupport.until(() -> {
             try {
-                return new String(generated.getContents().readAllBytes()).contains("added()");
+                return TestSupport.read(generated).contains("added()");
             } catch (Exception e) {
                 return false;
             }

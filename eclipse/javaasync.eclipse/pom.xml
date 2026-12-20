@@ -45,6 +45,10 @@
                                 <fail message="Language server jar not found: ${javaasync.server.jar}. Run ./mvnw install -DskipTests -Dinvoker.skip=true in the repository root first.">
                                     <condition><not><available file="${javaasync.server.jar}"/></not></condition>
                                 </fail>
+                                <xmlproperty file="${project.basedir}/../../pom.xml" prefix="rootpom"/>
+                                <fail message="The Eclipse poms are at ${javaasync.version}, the project at ${rootpom.project.version}: change the version in eclipse/*/pom.xml, META-INF/MANIFEST.MF and feature.xml too.">
+                                    <condition><not><equals arg1="${rootpom.project.version}" arg2="${javaasync.version}"/></not></condition>
+                                </fail>
                                 <delete dir="${project.basedir}/server"/>
                                 <mkdir dir="${project.basedir}/server"/>
                                 <copy file="${javaasync.server.jar}" tofile="${project.basedir}/server/javaasync-language-server.jar"/>

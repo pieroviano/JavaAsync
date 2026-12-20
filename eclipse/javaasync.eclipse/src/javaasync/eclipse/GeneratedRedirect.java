@@ -47,6 +47,9 @@ public final class GeneratedRedirect implements IPartListener2, IWindowListener 
     /** Editors that a check is running for: opening fires partOpened and partActivated. */
     private static final Map<IEditorPart, Boolean> IN_FLIGHT = new java.util.WeakHashMap<>();
 
+    /** Editors opened by Show Generated Java: they stay for as long as they are open, however often they are activated. */
+    private static final Map<IEditorPart, Boolean> KEPT = new java.util.WeakHashMap<>();
+
     private volatile boolean redirecting;
 
     private GeneratedRedirect() {
@@ -120,12 +123,20 @@ public final class GeneratedRedirect implements IPartListener2, IWindowListener 
                 || !"java".equals(input.getFile().getFileExtension())) {
             return;
         }
+        IFile file = input.getFile();
+        synchronized (KEPT) {
+            if (isSuppressed(file)) {
+                KEPT.put(editor, Boolean.TRUE);
+            }
+            if (KEPT.containsKey(editor)) {
+                return;
+            }
+        }
         synchronized (IN_FLIGHT) {
             if (IN_FLIGHT.put(editor, Boolean.TRUE) != null) {
                 return;
             }
         }
-        IFile file = input.getFile();
         Job job = Job.create("JavaAsync: generated file check", (IProgressMonitor monitor) -> {
             if (!GeneratedSources.isGenerated(file)) {
                 finished(editor);

@@ -94,7 +94,18 @@ public class GeneratedFilesTest {
         TestSupport.closeEditors();
         Notifications.setSink(null);
         if (project != null && project.exists()) {
-            project.delete(true, true, null);
+            // On Windows the server can still hold a generated file for a moment.
+            for (int attempt = 1;; attempt++) {
+                try {
+                    project.delete(true, true, null);
+                    break;
+                } catch (org.eclipse.core.runtime.CoreException e) {
+                    if (attempt == 5) {
+                        throw e;
+                    }
+                    Thread.sleep(1000);
+                }
+            }
         }
     }
 
@@ -110,7 +121,7 @@ public class GeneratedFilesTest {
 
     private static boolean generatedContains(String text) {
         try {
-            return generated.exists() && new String(generated.getContents().readAllBytes()).contains(text);
+            return generated.exists() && TestSupport.read(generated).contains(text);
         } catch (Exception e) {
             return false;
         }
@@ -165,7 +176,7 @@ public class GeneratedFilesTest {
         try {
             IJavaProject java = JavaCore.create(control);
             TestSupport.folder(control, "gen-src/gen");
-            IFile copy = TestSupport.file(control, "gen-src/gen/Counter.java", new String(generated.getContents().readAllBytes()));
+            IFile copy = TestSupport.file(control, "gen-src/gen/Counter.java", TestSupport.read(generated));
             java.setRawClasspath(new IClasspathEntry[] { JavaCore.newSourceEntry(control.getFolder("gen-src").getFullPath()),
                     org.eclipse.jdt.launching.JavaRuntime.getDefaultJREContainerEntry() }, control.getFolder("bin").getFullPath(), null);
             TestSupport.build(control);
@@ -293,6 +304,18 @@ public class GeneratedFilesTest {
         assertTrue(GeneratedCommands.describe(result), GeneratedCommands.describe(result).contains("Broken.jasync"));
         TestSupport.closeEditors();
         broken.delete(true, null);
+    }
+
+    @Test
+    public void e3_openSourceStartsTheServerWhenNoJasyncEditorIsOpen() throws Exception {
+        TestSupport.closeEditors();
+        assertTrue("the server did not stop", TestSupport.until(
+                () -> javaasync.eclipse.ServerControl.wrappers().stream().noneMatch(w -> w.isActive()), 60));
+        String text = TestSupport.read(generated);
+        int line = (int) text.substring(0, text.indexOf("doubled + 1")).chars().filter(c -> c == '\n').count();
+        GeneratedCommands.Location location = GeneratedCommands.sourceLocation(generated, line);
+        assertNotNull(location);
+        assertEquals(source, location.file());
     }
 
     @Test

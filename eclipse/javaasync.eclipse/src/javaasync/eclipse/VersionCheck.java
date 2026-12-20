@@ -98,8 +98,10 @@ public final class VersionCheck {
                     continue;
                 }
                 try {
-                    String text = new String(file.getContents().readAllBytes(),
-                            java.nio.charset.StandardCharsets.UTF_8);
+                    String text;
+                    try (java.io.InputStream in = file.getContents()) {
+                        text = new String(in.readAllBytes(), charset(file));
+                    }
                     BuildPluginVersion declared = name.equals("pom.xml") ? mavenPluginVersion(text) : gradlePluginVersion(text);
                     Mismatch mismatch = compare(project.getName(), declared, bundled);
                     if (mismatch != null) {
@@ -111,5 +113,13 @@ public final class VersionCheck {
             }
         }
         return found;
+    }
+
+    private static java.nio.charset.Charset charset(IFile file) {
+        try {
+            return java.nio.charset.Charset.forName(file.getCharset());
+        } catch (Exception e) {
+            return java.nio.charset.StandardCharsets.UTF_8;
+        }
     }
 }

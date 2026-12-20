@@ -63,7 +63,7 @@ Commands, in the context menu *JavaAsync* of a `.jasync` editor (and *Regenerate
 - **JavaAsync: Restart Language Server** and **JavaAsync: Show Output** (the *JavaAsync* console, with the server's log).
 
 **Window > Preferences > JavaAsync** has the options of the VS Code settings (`javaasync.*`), with the same defaults: JDK home,
-server VM arguments, the delay after typing (300 ms), generate on save, inject the SMAP before a launch, open the source when
+server VM arguments, the delay after typing (300 ms), inject the SMAP before a launch, open the source when
 stopped in generated code (automatically, ask, never), add the generated folders to the source paths, redirect generated Java to
 its source, the version check, and the trace of the server messages (off, messages, verbose).
 
@@ -120,7 +120,8 @@ Behavior to know:
   caller (see [Reading async stack frames](vscode.md#reading-async-stack-frames)).
 - Stack traces that the JVM prints, and the failure trace of the JUnit view, use the class file's lines, so they name the
   generated Java and its line numbers. A double-click on such a line opens the generated file, which the redirect should turn
-  into the `.jasync` source (the redirect is tested for Open Declaration; the trace line was not tried).
+  into the `.jasync` source (the redirect is tested for Open Declaration and for a failure-trace frame, opened as the JUnit view's double-click does; the
+  click in the JUnit view itself was not tried).
 
 ## Tests written in `.jasync`
 
@@ -136,14 +137,19 @@ hover, completion, signature help, go to definition and hyperlinks, highlights, 
 project (m2e) and a Gradle project (Buildship), the version check, the grammar, the snippets, and debugging: the builder
 after the Java builder, the map in the output folders, breakpoints that bind and stop on the right line before and after an
 `await`, stepping over an `await`, the editor that opens on suspend, referenced projects and two projects with the same
-path.
+path, `.jasync` tests generated into the test sources (m2e and Buildship) and run with the JUnit launcher, and the failure trace
+redirect.
 
-Not verified: the update site installed into a clean Eclipse, by hand; Linux and macOS by hand (the CI workflow builds and tests
+Not verified: the update site installed into a clean Eclipse, by hand; Linux and macOS by hand (the CI workflow, which has not run yet, builds and tests
 them, the JustJ JRE with `jdk.compiler` was checked on Windows only); dark themes on screen; exception breakpoints,
 conditional breakpoints and hot code replace in `.jasync` files; Eclipse releases other than 2026-12.
 
 ## Limitations
 
+- **The server always generates Java when a `.jasync` file is saved**: there is no setting to turn it off (the
+  `javaasync.generate.onSave` setting of the VS Code extension is not read there either).
+- **A crashed language server is not restarted by itself.** There is no restart with backoff as in VS Code. LSP4E starts it again
+  when a `.jasync` file is opened; **JavaAsync: Restart Language Server** does it at once.
 - **m2e does not make the generated test folder a source folder** (the same as in VS Code): only `generate` makes
   `target/generated-sources/javaasync` one. Add `build-helper-maven-plugin:add-test-source` for the test folder, then
   *Maven > Update Project*. The plugin puts a warning on the `pom.xml` when `src/test/jasync` exists and the folder is not on the

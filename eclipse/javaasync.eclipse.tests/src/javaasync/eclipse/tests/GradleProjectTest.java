@@ -149,7 +149,7 @@ public class GradleProjectTest {
         IFile generated = project.getFile("build/generated-sources/javaasync/demo/Greeter.java");
         assertTrue("no generated Java", TestSupport.until(() -> {
             try {
-                return new String(generated.getContents().readAllBytes()).contains("added()") && generated.isDerived();
+                return TestSupport.read(generated).contains("added()") && generated.isDerived();
             } catch (Exception e) {
                 return false;
             }
@@ -172,7 +172,7 @@ public class GradleProjectTest {
             try {
                 generated.refreshLocal(IResource.DEPTH_ZERO, null);
                 return generated.exists() && generated.isDerived()
-                        && new String(generated.getContents().readAllBytes()).contains("greetsTwiceAgain");
+                        && TestSupport.read(generated).contains("greetsTwiceAgain");
             } catch (Exception e) {
                 return false;
             }

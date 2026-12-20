@@ -239,6 +239,22 @@ public class DebugTest {
     }
 
     @Test
+    public void a4b_creatingABreakpointLeavesTheSourceFreeToRenameAndTheRulerDoubleClickToggles() throws Exception {
+        IFile file = jasync(demo);
+        int line = lineOf(GREETER, "return prefix + name;");
+        JasyncBreakpoints.create(file, line).delete();
+        java.nio.file.Path path = file.getLocation().toFile().toPath();
+        java.nio.file.Path moved = path.resolveSibling("Greeter.jasync.moved");
+        java.nio.file.Files.move(path, moved);
+        java.nio.file.Files.move(moved, path);
+        file.refreshLocal(org.eclipse.core.resources.IResource.DEPTH_ZERO, null);
+
+        IEditorPart editor = TestSupport.open(file);
+        assertNotNull("no RulerDoubleClick action in a .jasync editor", ((ITextEditor) editor).getAction("RulerDoubleClick"));
+        TestSupport.closeEditors();
+    }
+
+    @Test
     public void a5_theClassPatternMatchesTheTypeOfTheFileOrThePackage() throws Exception {
         IFile greeter = demo.getFile("src/main/jasync/demo/Greeter.jasync");
         assertEquals("demo.Greeter*", JasyncBreakpoints.classPattern(greeter, GREETER.formatted("demo")));

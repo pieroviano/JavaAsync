@@ -51,7 +51,7 @@ public final class StoppedInGeneratedSource implements IDebugEventSetListener {
     @Override
     public void handleDebugEvents(DebugEvent[] events) {
         for (DebugEvent event : events) {
-            if (event.getKind() == DebugEvent.SUSPEND && event.getDetail() != DebugEvent.CLIENT_REQUEST
+            if (event.getKind() == DebugEvent.SUSPEND && isRealStop(event.getDetail())
                     && event.getSource() instanceof IThread thread) {
                 String mode = Preferences.getString(Preferences.OPEN_SOURCE_WHEN_STOPPED);
                 if (!"never".equals(mode)) {
@@ -63,6 +63,11 @@ public final class StoppedInGeneratedSource implements IDebugEventSetListener {
                 }
             }
         }
+    }
+
+    /** A stop of the program, not the suspend events that follow an evaluation (details, watches, hovers, Inspect). */
+    public static boolean isRealStop(int detail) {
+        return detail == DebugEvent.BREAKPOINT || detail == DebugEvent.STEP_END || detail == DebugEvent.UNSPECIFIED;
     }
 
     private static void open(IThread thread, String mode) {

@@ -35,6 +35,14 @@ final class ImportSupport {
             Thread.sleep(500);
             quiet = Job.getJobManager().isIdle() ? quiet + 1 : 0;
         }
+        if (quiet < 6) {
+            StringBuilder busy = new StringBuilder();
+            for (Job job : Job.getJobManager().find(null)) {
+                busy.append("\n  ").append(job.getName()).append(" (").append(job.getClass().getName()).append(", state ")
+                        .append(job.getState()).append(')');
+            }
+            System.err.println("waitIdle: the workspace was not idle after " + seconds + " s. Jobs:" + busy);
+        }
     }
 
     /** Copies a project folder without build output. */

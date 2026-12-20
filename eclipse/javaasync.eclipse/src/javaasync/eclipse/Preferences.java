@@ -19,7 +19,6 @@ public final class Preferences {
     public static final String SERVER_VMARGS = "server.vmargs";
     /** Milliseconds between the last keystroke and the analysis. */
     public static final String SERVER_DEBOUNCE = "server.debounce";
-    public static final String GENERATE_ON_SAVE = "generate.onSave";
     public static final String INJECT_BEFORE_LAUNCH = "debug.injectBeforeLaunch";
     /** auto, ask or never. */
     public static final String OPEN_SOURCE_WHEN_STOPPED = "debug.openSourceWhenStoppedInGenerated";
@@ -33,7 +32,6 @@ public final class Preferences {
             Map.entry(JDK_HOME, ""),
             Map.entry(SERVER_VMARGS, ""),
             Map.entry(SERVER_DEBOUNCE, 300),
-            Map.entry(GENERATE_ON_SAVE, true),
             Map.entry(INJECT_BEFORE_LAUNCH, true),
             Map.entry(OPEN_SOURCE_WHEN_STOPPED, "auto"),
             Map.entry(ADD_TO_SOURCE_PATHS, true),

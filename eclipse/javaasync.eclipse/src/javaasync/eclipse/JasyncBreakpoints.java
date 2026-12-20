@@ -63,7 +63,10 @@ public final class JasyncBreakpoints {
     }
 
     public static IJavaStratumLineBreakpoint create(IFile file, int line) throws CoreException, IOException {
-        String text = new String(file.getContents().readAllBytes(), StandardCharsets.UTF_8);
+        String text;
+        try (java.io.InputStream in = file.getContents()) {
+            text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
         return JDIDebugModel.createStratumBreakpoint(file, STRATUM, file.getName(), sourcePath(file),
                 classPattern(file, text), line, -1, -1, 0, true, null);
     }

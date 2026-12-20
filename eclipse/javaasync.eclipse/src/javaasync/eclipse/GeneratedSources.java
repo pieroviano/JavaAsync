@@ -92,7 +92,7 @@ public final class GeneratedSources {
         }
     }
 
-    private static LanguageServerWrapper wrapper(IProject project) throws IOException {
+    static LanguageServerWrapper wrapper(IProject project) throws IOException {
         LanguageServerWrapper wrapper = LanguageServiceAccessor.getLSWrapper(project,
                 LanguageServersRegistry.getInstance().getDefinition(ServerProvider.SERVER_ID));
         if (wrapper == null) {

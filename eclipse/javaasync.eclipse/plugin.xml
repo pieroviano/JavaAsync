@@ -142,6 +142,14 @@
    <extension point="org.eclipse.ui.startup">
       <startup class="javaasync.eclipse.DebugStartup"/>
    </extension>
+   <!-- A double-click on the ruler of a .jasync editor (the Generic Editor) toggles a breakpoint, as in the Java editor. -->
+   <extension point="org.eclipse.ui.editorActions">
+      <editorContribution id="javaasync.eclipse.rulerActions" targetID="org.eclipse.ui.genericeditor.GenericEditor">
+         <action id="javaasync.eclipse.rulerToggleBreakpoint" label="Toggle Breakpoint"
+               class="org.eclipse.debug.ui.actions.RulerToggleBreakpointActionDelegate"
+               actionID="RulerDoubleClick"/>
+      </editorContribution>
+   </extension>
    <extension point="org.eclipse.debug.ui.toggleBreakpointsTargetFactories">
       <toggleTargetFactory id="javaasync.eclipse.toggleBreakpoint"
             class="javaasync.eclipse.JasyncToggleBreakpointsTargetFactory">

@@ -241,4 +241,11 @@ final class TestSupport {
             return null;
         });
     }
+
+    /** The text of a workspace file; closes the stream, which on Windows would block deleting the file. */
+    static String read(org.eclipse.core.resources.IFile file) throws Exception {
+        try (java.io.InputStream in = file.getContents()) {
+            return new String(in.readAllBytes(), file.getCharset());
+        }
+    }
 }

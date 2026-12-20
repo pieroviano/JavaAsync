@@ -35,14 +35,26 @@ public final class GeneratedCommands {
     private GeneratedCommands() {
     }
 
-    /** Sends a javaasync/* request to the running server. */
-    static <T> T request(Function<JavaAsyncApi, CompletableFuture<T>> call) throws Exception {
-        for (LanguageServerWrapper wrapper : ServerControl.wrappers()) {
-            if (wrapper.isActive()) {
-                return wrapper.<T>execute(server -> call.apply((JavaAsyncApi) server)).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    /**
+     * Sends a javaasync/* request to the server of the project, starting it if it is stopped: LSP4E stops the server a few
+     * seconds after the last {@code .jasync} editor closed, and Open Source is offered in a generated Java editor.
+     */
+    static <T> T request(IProject project, Function<JavaAsyncApi, CompletableFuture<T>> call) throws Exception {
+        LanguageServerWrapper wrapper = null;
+        if (project != null) {
+            wrapper = GeneratedSources.wrapper(project);
+        } else {
+            for (LanguageServerWrapper candidate : ServerControl.wrappers()) {
+                if (candidate.isActive()) {
+                    wrapper = candidate;
+                    break;
+                }
             }
         }
-        throw new IllegalStateException("The JavaAsync language server is not running. It starts when a .jasync file is opened.");
+        if (wrapper == null) {
+            throw new IllegalStateException("The JavaAsync language server is not running.");
+        }
+        return wrapper.<T>execute(server -> call.apply((JavaAsyncApi) server)).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
     }
 
     /**
@@ -52,14 +64,23 @@ public final class GeneratedCommands {
      */
     public static Location generatedLocation(IFile source, int line) throws Exception {
         String uri = uri(source);
-        JavaAsyncApi.LineLocation location = request(api -> api.generatedLocation(new JavaAsyncApi.LineParams(uri, line)));
+        JavaAsyncApi.LineLocation location = request(source.getProject(), api -> api.generatedLocation(new JavaAsyncApi.LineParams(uri, line)));
         return resolve(source.getProject(), location);
     }
 
     /** The {@code .jasync} line for a line of a generated Java file; null if the server does not know the file. */
     public static Location sourceLocation(IFile generated, int line) throws Exception {
         String uri = uri(generated);
-        JavaAsyncApi.LineLocation location = request(api -> api.sourceLocation(new JavaAsyncApi.LineParams(uri, line)));
+        JavaAsyncApi.LineLocation location;
+        try {
+            location = request(generated.getProject(), api -> api.sourceLocation(new JavaAsyncApi.LineParams(uri, line)));
+        } catch (Exception e) {
+            JavaAsyncConsole.log("Open Source: the server could not answer, using the map files: " + e);
+            location = null;
+        }
+        if (location == null || location.uri == null) {
+            location = GeneratedSources.fromMapFiles(generated, line);
+        }
         return resolve(generated.getProject(), location);
     }
 
@@ -85,8 +106,10 @@ public final class GeneratedCommands {
 
     /** Regenerates the Java of every {@code .jasync} file that the server knows, then refreshes the generated folders. */
     public static JavaAsyncApi.GenerateAllResult regenerateAll(IProgressMonitor monitor) throws Exception {
-        JavaAsyncApi.GenerateAllResult result = request(JavaAsyncApi::generateAll);
-        for (var project : ProjectLayout.jasyncProjects()) {
+        var projects = ProjectLayout.jasyncProjects();
+        JavaAsyncApi.GenerateAllResult result = request(projects.isEmpty() ? null : projects.get(0).getProject(),
+                JavaAsyncApi::generateAll);
+        for (var project : projects) {
             GeneratedFiles.refreshAndMark(project.getProject(), monitor);
         }
         return result;

@@ -25,10 +25,15 @@ public class BundleTest {
     }
 
     @Test
-    public void bundleVersionFollowsTheProjectVersion() {
+    public void bundleVersionFollowsTheProjectVersion() throws IOException {
         Bundle bundle = Platform.getBundle(BundledServer.BUNDLE_ID);
-        assertEquals(0, bundle.getVersion().getMajor());
-        assertEquals(5, bundle.getVersion().getMinor());
+        // The version of the root pom without -SNAPSHOT; the bundle is that version with the qualifier.
+        String pom = java.nio.file.Files.readString(ImportSupport.repo().resolve("pom.xml"));
+        var matcher = java.util.regex.Pattern.compile("<version>(\\d+)\\.(\\d+)\\.(\\d+)(-SNAPSHOT)?</version>").matcher(pom);
+        assertTrue(matcher.find());
+        assertEquals(Integer.parseInt(matcher.group(1)), bundle.getVersion().getMajor());
+        assertEquals(Integer.parseInt(matcher.group(2)), bundle.getVersion().getMinor());
+        assertEquals(Integer.parseInt(matcher.group(3)), bundle.getVersion().getMicro());
     }
 
     @Test

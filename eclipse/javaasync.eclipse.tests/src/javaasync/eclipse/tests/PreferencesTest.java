@@ -31,7 +31,6 @@ public class PreferencesTest {
         assertEquals("", Preferences.getString(Preferences.JDK_HOME));
         assertEquals("", Preferences.getString(Preferences.SERVER_VMARGS));
         assertEquals(300, Preferences.getInt(Preferences.SERVER_DEBOUNCE));
-        assertTrue(Preferences.getBoolean(Preferences.GENERATE_ON_SAVE));
         assertTrue(Preferences.getBoolean(Preferences.INJECT_BEFORE_LAUNCH));
         assertEquals("auto", Preferences.getString(Preferences.OPEN_SOURCE_WHEN_STOPPED));
         assertTrue(Preferences.getBoolean(Preferences.ADD_TO_SOURCE_PATHS));

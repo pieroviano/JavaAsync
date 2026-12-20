@@ -40,8 +40,6 @@ public class JavaAsyncPreferencePage extends FieldEditorPreferencePage implement
                 "Analysis delay after typing (ms):", getFieldEditorParent());
         debounce.setValidRange(0, 60000);
         addField(debounce);
-        addField(new BooleanFieldEditor(Preferences.GENERATE_ON_SAVE, "Generate Java when a .jasync file is saved",
-                getFieldEditorParent()));
         addField(new BooleanFieldEditor(Preferences.INJECT_BEFORE_LAUNCH,
                 "Write the debugging line map (SMAP) before a launch", getFieldEditorParent()));
         addField(new ComboFieldEditor(Preferences.OPEN_SOURCE_WHEN_STOPPED,

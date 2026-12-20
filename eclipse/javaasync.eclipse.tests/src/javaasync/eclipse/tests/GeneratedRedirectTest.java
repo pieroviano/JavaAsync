@@ -173,7 +173,7 @@ public class GeneratedRedirectTest {
 
     @Test
     public void sourceLocationOfTheServerMapsTheGeneratedLine() throws Exception {
-        String text = new String(generated.getContents().readAllBytes(), generated.getCharset());
+        String text = TestSupport.read(generated);
         int line = (int) text.substring(0, text.indexOf("greet(")).chars().filter(c -> c == '\n').count();
         JavaAsyncApi.LineLocation location = GeneratedSources.sourceLocation(generated, line);
         assertNotNull(location);
@@ -183,7 +183,7 @@ public class GeneratedRedirectTest {
 
     @Test
     public void mapFilesAnswerWhenTheServerCannot() throws Exception {
-        String text = new String(generated.getContents().readAllBytes(), generated.getCharset());
+        String text = TestSupport.read(generated);
         int line = (int) text.substring(0, text.indexOf("greet(")).chars().filter(c -> c == '\n').count();
         JavaAsyncApi.LineLocation location = GeneratedSources.fromMapFiles(generated, line);
         assertNotNull(location);
@@ -229,6 +229,22 @@ public class GeneratedRedirectTest {
         Thread.sleep(3000);
         assertTrue("stays", opened(generated));
         assertFalse(opened(source));
+    }
+
+    @Test
+    public void aFileOpenedOnPurposeStaysWhenItIsActivatedAgainLater() throws Exception {
+        GeneratedRedirect.suppress(generated);
+        IEditorPart kept = TestSupport.open(generated);
+        Thread.sleep(6500); // the 5 s of the suppression are over
+        TestSupport.open(source);
+        TestSupport.ui(() -> {
+            ITextEditor text = (ITextEditor) kept;
+            text.selectAndReveal(document(kept).getLineOffset(8), 0);
+            text.getSite().getPage().activate(kept);
+            return null;
+        });
+        Thread.sleep(3000);
+        assertTrue("stays", opened(generated));
     }
 
     @Test

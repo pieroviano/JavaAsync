@@ -74,7 +74,7 @@ public class JasyncTestsTest {
     private static String generatedText() {
         try {
             generated.refreshLocal(IResource.DEPTH_ZERO, null);
-            return generated.exists() ? new String(generated.getContents().readAllBytes(), generated.getCharset()) : "";
+            return generated.exists() ? TestSupport.read(generated) : "";
         } catch (Exception e) {
             return "";
         }

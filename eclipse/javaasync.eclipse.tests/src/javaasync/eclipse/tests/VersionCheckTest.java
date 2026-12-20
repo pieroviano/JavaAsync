@@ -5,6 +5,9 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 import javaasync.eclipse.VersionCheck;
 import javaasync.eclipse.VersionCheck.BuildPluginVersion;
 import org.junit.Test;
@@ -69,5 +72,22 @@ public class VersionCheckTest {
         assertNull(VersionCheck.compare("demo", maven, null));
         assertNull(VersionCheck.compare("demo", maven, "dev"));
         assertNull(VersionCheck.compare("demo", null, "0.2.0"));
+    }
+
+    @Test
+    public void readingTheBuildFilesLeavesThemFreeToDeleteOrReplace() throws Exception {
+        org.eclipse.core.resources.IProject project = TestSupport.javaProject("versioncheck-handles");
+        try {
+            org.eclipse.core.resources.IFile pom = TestSupport.file(project, "pom.xml", "<project/>");
+            VersionCheck.check(List.of(project), "0.2.0");
+            Path path = pom.getLocation().toFile().toPath();
+            // On Windows an open stream blocks both.
+            Path other = path.resolveSibling("pom.xml.new");
+            Files.writeString(other, "<project/>");
+            Files.move(other, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Files.delete(path);
+        } finally {
+            project.delete(true, true, null);
+        }
     }
 }
