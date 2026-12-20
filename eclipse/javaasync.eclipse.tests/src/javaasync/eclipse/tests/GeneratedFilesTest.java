@@ -103,6 +103,11 @@ public class GeneratedFilesTest {
         TestSupport.save(editor);
     }
 
+    private static String consoleTail() {
+        String text = javaasync.eclipse.JavaAsyncConsole.text();
+        return "\n--- console ---\n" + text.substring(Math.max(0, text.length() - 4000));
+    }
+
     private static boolean generatedContains(String text) {
         try {
             return generated.exists() && new String(generated.getContents().readAllBytes()).contains(text);
@@ -137,7 +142,7 @@ public class GeneratedFilesTest {
     @Test
     public void a2_savingGeneratesTheJavaWhichEclipseKnowsAndMarksDerived() throws Exception {
         saveWithText(COUNTER.replace("n * 2", "n * 2 /* saved */"));
-        assertTrue("not generated: " + TestSupport.markers(source),
+        assertTrue("not generated: " + TestSupport.markers(source) + consoleTail(),
                 TestSupport.until(() -> generated.exists() && generated.isDerived() && generatedContains("@javaasync-generated"), 120));
         assertEquals("Counter.jasync", GeneratedFiles.sourceName(generated));
         assertTrue("the .jasyncmap and .smap next to it are derived too",

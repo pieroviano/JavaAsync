@@ -1,8 +1,10 @@
 package javaasync.eclipse;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.core.resources.IProject;
@@ -168,6 +170,39 @@ public final class ProjectSync {
         }
     }
 
+    /**
+     * Sends the layout of these projects to the running servers now, on the calling thread. The server gives a document that
+     * belongs to no configured project a project of its own (its directory) and never moves it, so a new project must be
+     * known to the server before its first document is opened: this runs when the project or its first {@code .jasync}
+     * file appears, not after the delay of a normal pass.
+     */
+    static void configureNow(java.util.Collection<IProject> projects) {
+        List<LanguageServerWrapper> wrappers = ServerControl.wrappers();
+        if (wrappers.isEmpty()) {
+            return;
+        }
+        List<JavaAsyncApi.ProjectConfig> configs = new ArrayList<>();
+        for (IProject project : projects) {
+            try {
+                if (project.isOpen() && project.hasNature(JavaCore.NATURE_ID)) {
+                    configs.add(ProjectLayout.layout(JavaCore.create(project)));
+                }
+            } catch (CoreException | RuntimeException e) {
+                JavaAsyncConsole.log("No layout for " + project.getName() + " yet: " + e);
+            }
+        }
+        if (configs.isEmpty()) {
+            return;
+        }
+        JavaAsyncApi.ConfigureParams params = new JavaAsyncApi.ConfigureParams(configs);
+        for (LanguageServerWrapper wrapper : wrappers) {
+            if (wrapper.isActive()) {
+                wrapper.sendNotification(server -> ((JavaAsyncApi) server).configure(params));
+            }
+        }
+        JavaAsyncConsole.log("Configuring " + configs.size() + " new project(s): " + describe(configs));
+    }
+
     private static String describe(List<JavaAsyncApi.ProjectConfig> configs) {
         StringBuilder text = new StringBuilder();
         for (JavaAsyncApi.ProjectConfig config : configs) {
@@ -215,11 +250,13 @@ public final class ProjectSync {
                 return;
             }
             boolean[] affected = { false };
+            Set<IProject> added = new LinkedHashSet<>();
             try {
                 delta.accept(d -> {
                     IResource resource = d.getResource();
                     if (resource.getType() == IResource.PROJECT) {
                         if (d.getKind() != IResourceDelta.CHANGED || (d.getFlags() & IResourceDelta.OPEN) != 0) {
+                            added.add((IProject) resource);
                             affected[0] = true;
                         }
                         return true;
@@ -228,8 +265,11 @@ public final class ProjectSync {
                         String name = resource.getName();
                         boolean build = resource.getParent() instanceof IProject
                                 && (name.equals("pom.xml") || name.startsWith("build.gradle"));
-                        boolean added = "jasync".equals(resource.getFileExtension()) && d.getKind() != IResourceDelta.CHANGED;
-                        if (build || added) {
+                        boolean changed = "jasync".equals(resource.getFileExtension()) && d.getKind() != IResourceDelta.CHANGED;
+                        if (changed && d.getKind() == IResourceDelta.ADDED) {
+                            added.add(resource.getProject());
+                        }
+                        if (build || changed) {
                             affected[0] = true;
                         }
                         return false;
@@ -238,6 +278,9 @@ public final class ProjectSync {
                 });
             } catch (CoreException e) {
                 return;
+            }
+            if (!added.isEmpty()) {
+                configureNow(added);
             }
             if (affected[0]) {
                 schedule(1000);
