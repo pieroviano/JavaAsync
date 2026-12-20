@@ -262,6 +262,20 @@ Implemented, with the tests in `DebugTest`.
   `SourceFile` and line numbers, not the SMAP. With the redirect, double-clicking a trace line opens the `.jasync`
   line. Check this, and document it.
 
+Implemented, with the tests in `JasyncTestsTest` (m2e) and `GradleProjectTest` (Buildship).
+
+- **Generation:** m2e runs `generate-test` and puts `target/generated-test-sources/javaasync` on the class path (with the
+  documented build-helper); Buildship has `build/generated-test-sources/javaasync` as a source folder and the server writes
+  the files on save. Both compile with no warnings from the generated file.
+- **JUnit launcher:** `JunitSupport` launches the `org.eclipse.jdt.junit.launchconfig` type and reads the result with
+  `JUnitCore.addTestRunListener`. The fixtures use JUnit 6.1.3, so they run with the test kind `junit6`. With Jupiter 5.11.4
+  on the class path and the kind `junit5`, the session ended with no tests and no error (the cause is not investigated;
+  perhaps a version mismatch), so use the kind that matches the project.
+- **Failure trace:** the trace has the generated file's name and lines (`GreeterTest.java:N`). The test does what a
+  double-click does (opens the type with `JavaUI.openInEditor`, then selects the frame's line) and checks that the redirect
+  opens the `.jasync` file with the cursor on the line of the assertion. JUnit's own action is internal API and is not
+  called, and the click in the JUnit view itself was not tried.
+
 ## Phase 7: packaging, release and docs
 
 - `eclipse/javaasync.eclipse.repository/target/*.zip` is the deliverable. It installs through Help > Install New

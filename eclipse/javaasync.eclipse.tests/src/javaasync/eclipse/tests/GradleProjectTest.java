@@ -22,6 +22,7 @@ import org.eclipse.buildship.core.GradleDistribution;
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.IMarker;
 import org.eclipse.core.resources.IProject;
+import org.eclipse.core.resources.IResource;
 import org.eclipse.core.resources.ResourcesPlugin;
 import org.eclipse.core.runtime.NullProgressMonitor;
 import org.eclipse.ui.IEditorPart;
@@ -82,7 +83,7 @@ public class GradleProjectTest {
                 }
                 repositories { mavenCentral() }
                 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-                dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4' }
+                dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:6.1.3' }
                 """);
         BuildConfiguration configuration = BuildConfiguration.forRootProjectDirectory(dir.toFile())
                 .gradleDistribution(GradleDistribution.forLocalInstallation(gradleHome))
@@ -156,5 +157,33 @@ public class GradleProjectTest {
         TestSupport.build(project);
         assertEquals(List.of(), TestSupport.problems(project.getFile("src/main/java/demo/Main.java"), IMarker.SEVERITY_ERROR));
         assertEquals(List.of(), TestSupport.problems(generated, IMarker.SEVERITY_WARNING));
+    }
+
+    @Test
+    public void c1_aTestInJasyncIsGeneratedIntoTheTestSourcesCompilesAndRunsWithTheJunitLauncher() throws Exception {
+        IFile source = project.getFile("src/test/jasync/demo/GreeterTest.jasync");
+        IFile generated = project.getFile("build/generated-test-sources/javaasync/demo/GreeterTest.java");
+        IEditorPart editor = TestSupport.open(source);
+        assertNotNull(TestSupport.ask(document(editor), (w, s) -> CompletableFuture.completedFuture(s)));
+        String text = document(editor).get();
+        TestSupport.setText(editor, text.replace("greetsTwice()", "greetsTwiceAgain()"));
+        TestSupport.save(editor);
+        assertTrue("no generated test", TestSupport.until(() -> {
+            try {
+                generated.refreshLocal(IResource.DEPTH_ZERO, null);
+                return generated.exists() && generated.isDerived()
+                        && new String(generated.getContents().readAllBytes()).contains("greetsTwiceAgain");
+            } catch (Exception e) {
+                return false;
+            }
+        }, 120));
+        TestSupport.build(project);
+        assertEquals(List.of(), TestSupport.problems(generated, IMarker.SEVERITY_ERROR));
+        assertEquals(List.of(), TestSupport.problems(generated, IMarker.SEVERITY_WARNING));
+        JunitSupport.Run run = JunitSupport.run(project.getName(), "demo.GreeterTest", JunitSupport.JUNIT6, 240);
+        assertTrue("the session did not finish", run.finished());
+        JunitSupport.Case greets = run.find("greetsTwiceAgain");
+        assertNotNull("no result: " + run + "\n" + run.output(), greets);
+        assertTrue("failed: " + greets.trace(), greets.passed());
     }
 }
