@@ -6,7 +6,7 @@
     { "include": "source.java" }
   ],
   "injections": {
-    "L:source.jasync - (comment | string | meta.embedded.block.javadoc)": {
+    "L:source - (comment | string | meta.embedded.block.javadoc)": {
       "patterns": [
         { "include": "#async-lambda" },
         { "include": "#async-modifier" },
