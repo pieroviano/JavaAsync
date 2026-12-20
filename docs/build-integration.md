@@ -4,7 +4,7 @@ How to use `.jasync` files in a Maven build. The plugin translates them to Java 
 so the rest of the build (compilation, tests, packaging) is the normal Maven lifecycle, and `.java`
 and `.jasync` files can use each other in the same module.
 
-Gradle is not supported yet. Run the command-line tool from a Gradle task for now (see the README).
+For Gradle, see [Gradle](#gradle) below: the plugin `dev.javaasync` does the same for a Gradle build.
 
 ## Requirements
 
