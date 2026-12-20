@@ -71,4 +71,26 @@
          </menu>
       </menuContribution>
    </extension>
+
+   <!-- Debugging: the SMAP builder runs after the Java builder; breakpoints in .jasync files are stratum breakpoints. -->
+   <extension id="smapBuilder" name="JavaAsync line map" point="org.eclipse.core.resources.builders">
+      <builder hasNature="false" callOnEmptyDelta="true">
+         <run class="javaasync.eclipse.SmapBuilder"/>
+      </builder>
+   </extension>
+   <extension point="org.eclipse.ui.startup">
+      <startup class="javaasync.eclipse.DebugStartup"/>
+   </extension>
+   <extension point="org.eclipse.debug.ui.toggleBreakpointsTargetFactories">
+      <toggleTargetFactory id="javaasync.eclipse.toggleBreakpoint"
+            class="javaasync.eclipse.JasyncToggleBreakpointsTargetFactory">
+         <enablement>
+            <with variable="editorInput">
+               <adapt type="org.eclipse.core.resources.IResource">
+                  <test property="org.eclipse.core.resources.contentTypeId" value="javaasync.eclipse.jasync"/>
+               </adapt>
+            </with>
+         </enablement>
+      </toggleTargetFactory>
+   </extension>
 </plugin>
