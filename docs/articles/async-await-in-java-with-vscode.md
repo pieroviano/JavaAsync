@@ -17,11 +17,12 @@ You write `.jasync` files, which are Java plus two keywords. They are translated
 `.jasync` files first-class citizens next to your `.java` files: errors as you type, completion, go to definition,
 and breakpoints that stop in the `.jasync` source. An Eclipse plugin does the same for Eclipse users.
 
-This article covers three things:
+This article covers four things:
 
 1. what the code looks like;
 2. what the development experience in VS Code is;
-3. the honest part: what async programming really buys you in Java today, now that virtual threads exist.
+3. the honest part: what async programming really buys you in Java today, now that virtual threads exist;
+4. how the project was built: with an AI coding assistant, and with the checks that make that safe for a compiler.
 
 ## The problem: correct asynchronous code is hard to read
 
@@ -397,6 +398,51 @@ A reasonable rule of thumb:
   - when you run where blocking is forbidden;
   - when you want concurrency to be written in the code;
   - when a library must not decide the caller's threading model.
+
+## How it was built: AI-assisted development
+
+JavaAsync was developed with an AI coding assistant, Claude Code, working in the repository next to me. A compiler,
+a language server, Maven and Gradle plugins, a VS Code extension and an Eclipse plugin is a lot of surface for one
+person. The assistant made that scope realistic. It also made one thing more important than ever: a compiler that
+is wrong in a subtle way is worse than no compiler at all, and generated code can look right and still be wrong.
+
+The division of work was simple:
+
+- **I own the decisions.** The language specification is the contract: what `await` means inside `finally`, where
+  the code continues after an `await`, why cancellation is opt-in, which constructs are rejected instead of
+  translated. The assistant proposes, implements and points out trade-offs; the specification records what was
+  decided.
+- **The assistant writes most of the code, against checks it cannot talk its way past.** A claim that something
+  works counts only when a test shows it.
+
+Those checks are the real product of the process, and they are worth copying for any AI-assisted project:
+
+- **Equivalence with synchronous code.** `EquivalenceTest` runs each scenario twice: as generated async code, with
+  futures that are already complete and with futures that complete later, and as the same code run synchronously.
+  The results must match. This catches the bugs that matter in a state machine: a lost exception, a `finally` that
+  runs twice, a wrong evaluation order.
+- **Golden files.** The generated Java of the examples is committed and compared on every build, so any change in
+  the output shows up in review as a diff of readable Java.
+- **Two compilers.** All generated code is compiled with `javac -Xlint:all -Werror`, and with ECJ, the Eclipse
+  compiler, by `EcjCompilationTest`.
+- **Fuzzing and a large corpus.** An editor mostly sees broken code, so a fuzz test deletes, duplicates and cuts
+  off tokens of valid inputs and checks that the analysis never fails internally. The grammar can also be checked
+  against a large body of plain Java, such as the JDK's own sources.
+- **Real IDEs, not mocks.** The VS Code tests start a real VS Code with Red Hat's Java extension and stop at a
+  breakpoint in a `.jasync` file. The Eclipse tests run in a real workbench under Tycho, with m2e and Buildship
+  projects.
+- **Errors instead of guesses.** When a construct cannot be translated without changing its meaning, the rule is to
+  reject it with a diagnostic code. That rule matters even more with an assistant: an honest error is easy to review,
+  a clever approximation is not.
+
+One habit came out of this that I would keep in any project: **the documentation says what was tested and what was
+not.** The VS Code and Eclipse guides each end with a section listing what is covered by automated tests and what still
+needs a check by hand, such as hot code replace in a `.jasync` file or the update site installed into a clean Eclipse.
+An assistant is confident by default; writing down the limits keeps both of us honest, and tells users exactly how far
+to trust each feature.
+
+The history shows the same discipline: small commits, each one built and tested, so that every change of the
+assistant can be reviewed, and reverted, on its own.
 
 ## Where JavaAsync stands
 
